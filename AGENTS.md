@@ -181,7 +181,8 @@ script's docstring and `README.md`'s Setup section.
 
 ## Quality Gates
 
-Every change must pass `make pr_check` (lint + tests) before a PR is opened.
+Before opening a PR, run the check `.agents/rules/shared/pr-check-scope.md` requires
+(the full `make pr_check` unless the diff qualifies for the light check).
 
 | Command | What it runs |
 |---------|--------------|

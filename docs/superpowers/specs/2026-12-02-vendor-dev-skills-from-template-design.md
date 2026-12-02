@@ -16,7 +16,9 @@ review-gate lanes (#68) and the command gate (#69).
    committed. Product skills (`analyze-budget-trends`,
    `categorize-unapproved-transactions`, `refresh-accounts`) untouched and unlocked.
 2. Repo-specific behavior only in extension points: `.github/pr-reviewer.json`
-   (`"active": null`, copied from v0.4.1). No `.agents/skill-config/` files needed.
+   (`"active": null`, copied from v0.4.1), and `.agents/skill-config/release.md`
+   telling the vendored `release` skill to stop: this repo has no release-drafter /
+   `release.yml` workflows yet (found in the branch review; builder's call).
 3. Rules aligned with the producer:
    - add the shared rules missing locally (`cover-testing-blind-spots`,
      `no-hardcoded-waits`, `no-self-resolve-pr-threads`, `pr-check-scope`,
