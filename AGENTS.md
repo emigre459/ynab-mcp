@@ -21,12 +21,13 @@ Each rule is a Markdown file with frontmatter:
 | File | Applies to | Summary |
 |------|-----------|---------|
 | `.agents/rules/shared/push-every-commit.md` | always | Push to origin after EVERY commit (`-u` on the first) — the remote branch is the in-flight signal build-from-issue Step 0/11b and parallel sessions read |
-| `.agents/rules/shared/pr-only-to-main.md` | always | `main` only takes squash-merged PRs, never a local merge — build-from-issue Step 11 points here when `finishing-a-development-branch`'s generic menu offers "merge locally" |
-| `.agents/rules/shared/bugbot-inactive.md` | always | Cursor Bugbot is no longer active — never comment `bugbot run`, never wait for a Bugbot check/review; use `requesting-code-review` instead |
+| `.agents/rules/shared/sync-core-dev-skills-upstream.md` | `.agents/skills/**` | Vendored skills are read-only — customize via extension points, send skill changes upstream as a PR |
+| `.agents/rules/shared/pr-check-scope.md` | always | Full `make pr_check` vs the light check before a PR |
+| `.agents/rules/shared/pr-reviewer-auto-trigger.md` | always | Reviewer comes from `.github/pr-reviewer.json`; `"active": null` here = no bot reviewer (Bugbot is off) |
 | `.agents/rules/shared/*.md` | always / varies | Git, commit, issue-workflow, and meta conventions — read the directory |
 | `.agents/rules/python/uv-python.md` | always | Use `uv` for all Python execution and dependency management |
 | `.agents/rules/python/python-best-practices.md` | `**/*.py` | Style, type hints, TDD, API design, docstrings |
-| `.agents/rules/python/*.md` (others) | varies | dotenv loading, library-vs-scripts structure |
+| `.agents/rules/python/*.md` (others) | varies | dotenv, library-vs-scripts, no blind excepts (ruff `BLE` in root `pyproject.toml`), retries via tenacity (`client.py`) |
 
 ## Project Overview
 
@@ -200,11 +201,17 @@ Every change must pass `make pr_check` (lint + tests) before a PR is opened.
 
 ## Skills
 
-Reusable agent workflows live in `.agents/skills/` (canonical). Claude Code reads
-them through the `.claude/skills` symlink; Cursor reads `.agents/skills/` natively.
-When writing or editing a skill, keep it harness-agnostic — see
-`.agents/rules/shared/harness-agnostic-skills.md` (canonical paths, skill-root-relative
-bundled files, and which `SKILL.md` frontmatter is portable vs Claude-Code-only).
+Skills live in `.agents/skills/` (Claude Code reads them via the `.claude/skills`
+symlink; Cursor natively). Two kinds:
+
+- **Vendored** dev-workflow skills (every entry in `skills-lock.json`) come from
+  `emigre459/agentic-ai-dev-template` via the `skills` CLI, pinned to a release tag.
+  **Read-only** — updates replace each folder wholesale. Customize through
+  `.agents/skill-config/<skill>.md`, `.github/pr-reviewer.json`, this file or
+  `.agents/rules/`; changes to a skill itself go upstream as a PR.
+- **Repo-owned** product skills (`analyze-budget-trends`,
+  `categorize-unapproved-transactions`, `refresh-accounts`): edit normally, keeping
+  them harness-agnostic (`.agents/rules/shared/harness-agnostic-skills.md`).
 
 ## Hooks
 
