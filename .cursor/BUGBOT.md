@@ -1,7 +1,7 @@
 # Cursor Bugbot — Noise Filters
 
-> **Inactive:** Bugbot is no longer enabled on this repo (see
-> `.agents/rules/shared/bugbot-inactive.md`). Kept in case it is re-enabled.
+> **Inactive:** Bugbot is no longer enabled on this repo (`.github/pr-reviewer.json`
+> has `"active": null`). Kept in case it is re-enabled: set `"active": "bugbot"`.
 
 This file lists categories of findings we explicitly do **not** want from Cursor
 Bugbot on PRs in this repo. Bugbot is valuable for catching real bugs — the goal
