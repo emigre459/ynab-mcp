@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+
+# Every job only reads the repo (checkout, make targets, the drift check).
+permissions:
+  contents: read
 
 jobs:
   lint:
@@ -56,3 +61,16 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: make deps
       - run: make security
+
+  # Fails when a vendored skill no longer matches its computedHash in
+  # skills-lock.json (a hand edit). Required by the main ruleset; runs on
+  # pull_request, push to main and merge_group so it reports everywhere it gates.
+  skills-drift:
+    name: skills drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: emigre459/agentic-ai-dev-template/.github/actions/skills-drift@v0.5.1

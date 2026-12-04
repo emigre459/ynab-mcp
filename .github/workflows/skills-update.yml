@@ -1,0 +1,136 @@
+name: skills update
+
+# Nightly, and after a merge to main that changes skills-lock.json: open (or refresh) one
+# "Update agent skills" PR from the skills CLI's newest releases, or close it once
+# main already has them. The PR enables auto-merge, so it lands once its required
+# checks pass. One of these secrets sets the identity that pushes the branch and
+# opens the PR (its push triggers the PR's CI); with neither, the run fails:
+#   SKILLS_UPDATE_APP_CLIENT_ID + SKILLS_UPDATE_APP_PRIVATE_KEY  a GitHub App
+#   SKILLS_UPDATE_TOKEN                                         a fine-grained PAT
+# GITHUB_TOKEN is not an option: its pushes do not trigger CI.
+# The secrets are environment secrets of `skills-update`, whose deployment branch
+# policy allows only the default branch. A run of a modified copy of this workflow
+# from any other branch is refused by the environment, or (without the
+# `environment:` line) sees no secret: either way it can't mint the bot's token and
+# push as the bot. setup_skills_update_app.py creates the environment.
+#
+# Copied from emigre459/agentic-ai-dev-template at v0.5.1 (issue #67). A skills
+# update never rewrites this file: recopy it when moving to a newer template tag and
+# redo the one `uses:` edit below (template README, "Adopting the kit").
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  # Also right after a merge to main that changes skills-lock.json: when another
+  # PR already landed the pending updates, this run finds no drift and closes the
+  # stale update PR within minutes instead of at the next nightly run. Only the
+  # lock: every vendored-skill update rewrites it, and the repo's own skills in
+  # .agents/skills/ must not wake this job.
+  push:
+    branches: [main]
+    paths:
+      - skills-lock.json
+
+permissions: {}
+
+env:
+  DISABLE_TELEMETRY: "1"
+
+concurrency:
+  group: skills-update
+  cancel-in-progress: false
+
+jobs:
+  skills-update:
+    name: skills update
+    runs-on: ubuntu-latest
+    # deployment: false uses the environment's secrets without a deployment record
+    # per run; GitHub still enforces its branch rule (verified live for #97).
+    environment:
+      name: skills-update
+      deployment: false
+    # The job's own token only reads: checkout, the fetches and the third-party
+    # `npx skills` steps. Every write (push, PR, auto-merge) uses the App or PAT
+    # token passed as the action's `token` input.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # The template itself ships no skills of its own to update: skip it. A
+      # job-level `if:` runs before checkout, so the test is a step output.
+      - name: Detect the template repo
+        id: template
+        run: |
+          if test -f scripts/init_template.py; then
+            echo "is_template=true" >> "$GITHUB_OUTPUT"
+            echo "Template repo (scripts/init_template.py present): nothing to update."
+          else
+            echo "is_template=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v7
+        if: steps.template.outputs.is_template != 'true'
+        with:
+          node-version: "22"
+      # Secrets are handed to exactly one step each and never put in job or workflow
+      # env. The token chosen below goes to the action's `token` input, which only
+      # its push-credential and PR steps see; its third-party `npx skills` steps
+      # run with the job's own github.token, which is read-only. This probe sees
+      # the secrets and writes only booleans (an unset secret is ""). Half an App
+      # is a misconfiguration: the run fails rather than quietly falling back to
+      # another token.
+      - name: Detect configured secrets
+        id: secrets
+        if: steps.template.outputs.is_template != 'true'
+        env:
+          APP_CLIENT_ID: ${{ secrets.SKILLS_UPDATE_APP_CLIENT_ID }}
+          APP_KEY: ${{ secrets.SKILLS_UPDATE_APP_PRIVATE_KEY }}
+          PAT: ${{ secrets.SKILLS_UPDATE_TOKEN }}
+        run: |
+          has_app=false
+          if [ -n "${APP_CLIENT_ID:-}" ] && [ -n "${APP_KEY:-}" ]; then
+            has_app=true
+          elif [ -n "${APP_CLIENT_ID:-}" ] || [ -n "${APP_KEY:-}" ]; then
+            echo "::error::Only one of SKILLS_UPDATE_APP_CLIENT_ID and SKILLS_UPDATE_APP_PRIVATE_KEY is set. Set both to use the GitHub App, or delete the one that is set."
+            exit 1
+          fi
+          has_pat=false
+          if [ -n "${PAT:-}" ]; then has_pat=true; fi
+          echo "has_app=$has_app" >> "$GITHUB_OUTPUT"
+          echo "has_pat=$has_pat" >> "$GITHUB_OUTPUT"
+      - name: Mint a GitHub App token
+        id: app
+        if: >-
+          steps.template.outputs.is_template != 'true'
+          && steps.secrets.outputs.has_app == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.SKILLS_UPDATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SKILLS_UPDATE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # App token, else the PAT, else fail: the workflow's GITHUB_TOKEN is no
+      # fallback, because its pushes do not trigger the PR's CI.
+      - name: Choose the token
+        id: token
+        if: steps.template.outputs.is_template != 'true'
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          SKILLS_UPDATE_TOKEN: ${{ secrets.SKILLS_UPDATE_TOKEN }}
+        run: |
+          if [ -n "${APP_TOKEN:-}" ]; then
+            value="$APP_TOKEN"
+          elif [ -n "${SKILLS_UPDATE_TOKEN:-}" ]; then
+            value="$SKILLS_UPDATE_TOKEN"
+          else
+            echo "::error::No SKILLS_UPDATE_APP_CLIENT_ID/SKILLS_UPDATE_APP_PRIVATE_KEY (GitHub App) or SKILLS_UPDATE_TOKEN (PAT) secret is set in the skills-update environment (or at repo level). Set one up with: python3 .agents/skills/upgrade-deps/scripts/setup_skills_update_app.py --repo ${GITHUB_REPOSITORY:-<owner/name>} (add --org <org> for an org-owned repo). For a PAT, run it with --environment-only, then gh secret set SKILLS_UPDATE_TOKEN --env skills-update. See the README, \"Staying up to date\"."
+            exit 1
+          fi
+          echo "::add-mask::$value"
+          echo "value=$value" >> "$GITHUB_OUTPUT"
+      - uses: emigre459/agentic-ai-dev-template/.github/actions/skills-update@v0.5.1
+        if: steps.template.outputs.is_template != 'true'
+        with:
+          token: ${{ steps.token.outputs.value }}
