@@ -59,9 +59,11 @@ to onboard the next consumer repo.
 
 ## Verification
 
-- Before merge: CI's `skills drift` job is green on this PR; environment exists with a
-  default-branch-only policy; `gh secret list --env skills-update` shows both secrets.
-- After merge (only `main` may use the environment): dispatch "skills update"; it
+- Before merge: CI's `skills drift` job is green on this PR.
+- After merge (the setup script refuses until `main`'s workflow uses the environment,
+  and only `main` may use it): run the setup script; the environment exists with a
+  default-branch-only policy; `gh secret list --env skills-update` shows both secrets;
+  dispatch "skills update"; it
   succeeds and opens the "Update agent skills" PR. Then apply the ruleset.
 
 ## Left to the builder

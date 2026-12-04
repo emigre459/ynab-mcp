@@ -139,15 +139,18 @@ A skills update never rewrites them: when moving to a newer tag, recopy
 The setup script's `--existing-app` option only works for org repos (it shares
 org secrets), so a personal repo is onboarded by hand:
 
-1. **Install the App on the repo:** the App's public page
-   (`https://github.com/apps/emigre459-skills-update`) → Configure → add the repo
-   under "Only select repositories".
+1. **Install the App on the repo:** open
+   `https://github.com/apps/emigre459-skills-update/installations/new` (the App is
+   private, so only its owner sees this page) → Configure → add the repo under
+   "Only select repositories".
 2. **Add the workflows:** copy `.github/workflows/skills-update.yml` and the
    `skills-drift` job from this repo's `ci.yml` (keep its `pull_request`,
    `push` to `main` and `merge_group` triggers).
-3. **Create the environment:** from the new repo's checkout, run the template's
-   setup script with `--environment-only` (v0.5.0 or later; it creates the
-   `skills-update` environment limited to the default branch):
+3. **Create the environment** once step 2 is merged (the script refuses until
+   the default branch's `skills-update.yml` runs in the environment): from the
+   new repo's checkout, run the template's setup script with `--environment-only`
+   (v0.5.0 or later; it creates the `skills-update` environment limited to the
+   default branch):
 
    ```bash
    python3 .agents/skills/upgrade-deps/scripts/setup_skills_update_app.py \

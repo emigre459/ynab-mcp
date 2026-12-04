@@ -50,10 +50,15 @@ Stack: none - docs/config-only work (three config files + README; nothing to lay
 - [ ] **Step 1:** Add a section covering: the nightly PR (schedule, auto-merge, closes when stale), the `skills drift` check and what to do when it fails (move edits to `.agents/skill-config/`, upstream PR), and **onboarding another personal consumer repo onto `emigre459-skills-update`**: (1) install the App on the repo from its settings page; (2) copy the two workflows; (3) `python3 setup_skills_update_app.py --repo <owner/name> --environment-only` (v0.5.1 script); (4) `gh secret set SKILLS_UPDATE_APP_CLIENT_ID --env skills-update --repo <owner/name>` and the same for `SKILLS_UPDATE_APP_PRIVATE_KEY` (a new private key from the App's settings page); (5) dispatch "skills update" once. State that `--existing-app` refuses personal repos, hence the manual path.
 - [ ] **Step 2:** Commit + push.
 
-### Task 3: App + environment (human-in-loop; no repo files)
+### Task 3: App + environment (human-in-loop; no repo files; ALL post-merge)
+
+> Found while executing: the v0.5.1 setup script checks that `skills-update.yml`
+> **on the default branch** runs in the `skills-update` environment before it
+> creates the environment or the App, and refuses otherwise. So every step below
+> runs after this PR merges.
 
 - [ ] **Step 1:** Fetch the v0.5.1 `setup_skills_update_app.py` into the scratchpad; read it in full before running.
 - [ ] **Step 2:** Run it with `--repo emigre459/ynab-mcp --name emigre459-skills-update --no-lane`; the owner clicks Create, then Install.
 - [ ] **Step 3:** Verify: `gh api repos/emigre459/ynab-mcp/environments/skills-update` shows a protected-branches-only policy; `gh secret list --env skills-update` lists both secrets; repo-level `gh secret list` has no `SKILLS_UPDATE_*`.
-- [ ] **Step 4 (post-merge):** `gh workflow run "skills update"`; the run succeeds and opens the "Update agent skills" PR (v0.4.1 → v0.5.1).
-- [ ] **Step 5 (post-merge, owner OK):** apply `ruleset.json` to ruleset 18838918 (`gh api -X PUT repos/emigre459/ynab-mcp/rulesets/18838918 --input .github/repo-settings/ruleset.json`) and confirm `skills drift` is listed.
+- [ ] **Step 4:** `gh workflow run "skills update"`; the run succeeds and opens the "Update agent skills" PR (v0.4.1 → v0.5.1).
+- [ ] **Step 5 (owner OK):** apply `ruleset.json` to ruleset 18838918 (`gh api -X PUT repos/emigre459/ynab-mcp/rulesets/18838918 --input .github/repo-settings/ruleset.json`) and confirm `skills drift` is listed.
