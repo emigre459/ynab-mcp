@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-02
+- dev: dev-workflow skills are now vendored from `emigre459/agentic-ai-dev-template`
+  v0.4.1 (#66) — installed with `npx skills@1.8.1`, pinned in `skills-lock.json`,
+  read-only (customize via `.agents/skill-config/`, `.github/pr-reviewer.json`).
+  Adds `upgrade-deps`, `release`, `explain-diff(-merge-review)`, `daily-update`,
+  `update-project-memory`, `write-teaching-notebook`. Agent rules aligned with the
+  template; ruff `BLE` (no blind excepts) enforced. Local `bugbot-inactive` and
+  `pr-only-to-main` rules removed as superseded.
+- ci: `.python-version` pins the minor (`3.13`), not a patch — `ubuntu-latest`
+  (Ubuntu 26.04) has no 3.13.5 build, so every Python CI job failed at setup.
+  `uv_build` moves to the uv 0.13.x line CI installs (`>=0.13.8,<0.14.0`,
+  supersedes Dependabot #54); `tests/test_python_pin.py` guards both.
+
 ## 2026-11-01
 - feat: approval prompt before every YNAB write (#45) — the four write tools show
   a readable summary, by name and in dollars, and write only on an explicit yes.
