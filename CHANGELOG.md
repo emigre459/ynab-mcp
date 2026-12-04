@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-03
+- feat: approval prompt before every YNAB write (#45) — the four write tools show
+  a readable summary, by name and in dollars, and write only on an explicit yes.
+  Works on both MCP protocol eras (`InputRequiredResult` on `2026-07-28`,
+  `ctx.elicit()` on the handshake era). Decline or cancel writes nothing and
+  returns a "Not applied" error. Approvals are single-use, and shown values are
+  re-read before writing, refusing if they changed. Clients that can't prompt are
+  refused; `YNAB_REQUIRE_WRITE_APPROVAL=false` opts out for unattended runs.
+
 ## 2026-12-02
 - dev: dev-workflow skills are now vendored from `emigre459/agentic-ai-dev-template`
   v0.4.1 (#66) — installed with `npx skills@1.8.1`, pinned in `skills-lock.json`,
