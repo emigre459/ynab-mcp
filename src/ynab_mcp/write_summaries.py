@@ -17,7 +17,7 @@ from typing import TypeVar
 import ynab
 
 from ynab_mcp.approval import ItemState, PendingWrite
-from ynab_mcp.client import call_with_retry
+from ynab_mcp.client import YNAB_READ_ERRORS, call_with_retry
 from ynab_mcp.tools.accounts import list_accounts
 from ynab_mcp.tools.budgets import list_budgets
 from ynab_mcp.tools.categories import list_categories
@@ -144,10 +144,10 @@ class NameDirectory:
 
 
 def _names_by_id(fetch: Callable[[], list[T]]) -> dict[str, str]:
-    """Map id to name, treating any failure as no names: the prompt shows ids."""
+    """Map id to name, treating a failed read as no names: the prompt shows ids."""
     try:
         return {str(item.id): item.name for item in fetch()}  # type: ignore[attr-defined]
-    except Exception:
+    except YNAB_READ_ERRORS:
         return {}
 
 
@@ -431,7 +431,7 @@ def _read_month_categories(
                     plan_id=budget_id, month=month, category_id=category_id
                 )
             ).data.category
-        except Exception:
+        except YNAB_READ_ERRORS:
             states[label] = None
         else:
             states[label] = {
@@ -730,7 +730,7 @@ def pending_scheduled_write(
                     scheduled_transaction_id=scheduled_transaction_id,
                 )
             ).data.scheduled_transaction
-        except Exception:
+        except YNAB_READ_ERRORS:
             return {label: None}
         return {
             label: {
@@ -945,7 +945,7 @@ def _read_transactions(
                     plan_id=budget_id, transaction_id=transaction_id
                 )
             ).data.transaction
-        except Exception:
+        except YNAB_READ_ERRORS:
             states[f"transaction {transaction_id}"] = None
         else:
             states[f"transaction {transaction_id}"] = _transaction_state(transaction)

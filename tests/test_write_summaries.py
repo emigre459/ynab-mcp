@@ -4,6 +4,9 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+import urllib3
+import ynab
+from fastmcp.exceptions import ToolError
 from pytest_mock import MockerFixture
 
 from ynab_mcp.write_summaries import (
@@ -12,6 +15,8 @@ from ynab_mcp.write_summaries import (
     format_money,
     load_names,
     one_line,
+    pending_budget_assign,
+    pending_scheduled_write,
     pending_transactions_write,
     render_budget_assign,
     render_budget_move,
@@ -73,8 +78,11 @@ def test_name_directory_falls_back_to_id() -> None:
 def test_load_names_tolerates_failure(mocker: MockerFixture) -> None:
     """Failed lookups leave ids showing; they never block the prompt."""
     module = "ynab_mcp.write_summaries"
-    mocker.patch(f"{module}.list_budgets", side_effect=RuntimeError("boom"))
-    mocker.patch(f"{module}.list_categories", side_effect=RuntimeError("boom"))
+    mocker.patch(f"{module}.list_budgets", side_effect=ToolError("YNAB said no"))
+    mocker.patch(
+        f"{module}.list_categories",
+        side_effect=urllib3.exceptions.ProtocolError("connection reset"),
+    )
     mocker.patch(
         f"{module}.list_payees",
         return_value=[SimpleNamespace(id="p1", name="Amazon")],
@@ -498,7 +506,7 @@ def test_bulk_small_batch_marks_only_failed_item(mocker: MockerFixture) -> None:
 
     def read(**kwargs: str) -> SimpleNamespace:
         if kwargs["transaction_id"] == "bad":
-            raise RuntimeError("boom")
+            raise ynab.ApiException(status=404, reason="Not Found")
         return SimpleNamespace(
             data=SimpleNamespace(transaction=_detail(kwargs["transaction_id"]))
         )
@@ -660,3 +668,74 @@ def test_transaction_state_compares_deleted(mocker: MockerFixture) -> None:
     ).read_state()
 
     assert states["transaction t1"]["deleted"] is True  # type: ignore[index]
+
+
+def test_load_names_lets_a_bug_surface(mocker: MockerFixture) -> None:
+    """Only YNAB read failures degrade to ids; a programming error propagates."""
+    mocker.patch(
+        "ynab_mcp.write_summaries.list_budgets", side_effect=AttributeError("bug")
+    )
+
+    with pytest.raises(AttributeError):
+        load_names(object(), "budget-1")  # type: ignore[arg-type]
+
+
+def _budget_assign_reads(mocker: MockerFixture, error: Exception) -> object:
+    api = mocker.patch("ynab.CategoriesApi").return_value
+    api.get_month_category_by_id.side_effect = error
+    return pending_budget_assign(
+        object(),  # type: ignore[arg-type]
+        "b",
+        date(2026, 12, 1),
+        "c1",
+        1000,
+    ).read_state
+
+
+def _scheduled_reads(mocker: MockerFixture, error: Exception) -> object:
+    api = mocker.patch("ynab.ScheduledTransactionsApi").return_value
+    api.get_scheduled_transaction_by_id.side_effect = error
+    return pending_scheduled_write(
+        object(),  # type: ignore[arg-type]
+        "b",
+        "delete",
+        "s1",
+        {},
+    ).read_state
+
+
+def _bulk_reads(mocker: MockerFixture, error: Exception) -> object:
+    api = mocker.patch("ynab.TransactionsApi").return_value
+    api.get_transaction_by_id.side_effect = error
+    return pending_transactions_write(
+        object(),  # type: ignore[arg-type]
+        "b",
+        [{"action": "delete", "id": "t1"}],
+    ).read_state
+
+
+_READERS = [_budget_assign_reads, _scheduled_reads, _bulk_reads]
+
+
+@pytest.mark.parametrize("reads", _READERS)
+@pytest.mark.parametrize(
+    "error",
+    [
+        ynab.ApiException(status=404, reason="Not Found"),
+        urllib3.exceptions.ProtocolError("connection reset"),
+    ],
+)
+def test_ynab_read_failure_marks_item_unavailable(
+    mocker: MockerFixture, reads: object, error: Exception
+) -> None:
+    """A failed YNAB read marks the item unreadable instead of raising."""
+    states = reads(mocker, error)()  # type: ignore[operator]
+
+    assert list(states.values()) == [None]
+
+
+@pytest.mark.parametrize("reads", _READERS)
+def test_read_state_lets_a_bug_surface(mocker: MockerFixture, reads: object) -> None:
+    """A programming error in a state read propagates, not "unavailable"."""
+    with pytest.raises(AttributeError):
+        reads(mocker, AttributeError("bug"))()  # type: ignore[operator]

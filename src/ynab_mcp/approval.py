@@ -27,6 +27,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import BaseModel, Field, StrictBool, ValidationError
 
+from ynab_mcp.client import YNAB_READ_ERRORS
 from ynab_mcp.config import Settings
 
 ItemState = Mapping[str, object]
@@ -114,7 +115,7 @@ def _capture(pending: PendingWrite) -> tuple[str, dict[str, str]]:
     """Read current state and render the prompt; a failed read only degrades it."""
     try:
         states = pending.read_state()
-    except Exception:
+    except YNAB_READ_ERRORS:
         states = {}
     snapshot = {
         label: _digest_state(state)

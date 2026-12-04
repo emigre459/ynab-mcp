@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13.5, <3.14"
 
 [[package]]
@@ -1470,6 +1470,7 @@ dependencies = [
     { name = "pypdf" },
     { name = "python-dotenv" },
     { name = "tenacity" },
+    { name = "urllib3" },
     { name = "ynab" },
 ]
 
@@ -1493,6 +1494,7 @@ requires-dist = [
     { name = "pypdf", specifier = ">=6.21.4" },
     { name = "python-dotenv", specifier = ">=1.2" },
     { name = "tenacity", specifier = ">=9.1.4" },
+    { name = "urllib3", specifier = ">=2" },
     { name = "ynab", specifier = ">=4.3.0" },
 ]
 

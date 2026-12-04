@@ -17,6 +17,7 @@ from conftest import (
 from fastmcp import Client, Context, FastMCP
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.exceptions import ToolError
+from mcp.shared.exceptions import MCPError
 
 from ynab_mcp.approval import PendingWrite, fingerprint, require_approval
 from ynab_mcp.config import Settings
@@ -227,7 +228,7 @@ def test_render_time_read_failure_still_prompts_then_requires_read(
     def read() -> Mapping[str, Any]:
         calls.append(1)
         if len(calls) == 1:
-            raise RuntimeError("boom")
+            raise ToolError("YNAB is unavailable")
         return {"item a": {"budgeted": 1}}
 
     harness = Harness(read_state=read)
@@ -237,6 +238,21 @@ def test_render_time_read_failure_still_prompts_then_requires_read(
     assert harness.prompts == ["Apply? state=[]"]
     assert not result.is_error
     assert harness.writes == [1]
+
+
+def test_render_time_bug_is_not_masked(era_mode: str) -> None:
+    """A programming error at prompt time fails the call instead of prompting."""
+
+    def read() -> Mapping[str, Any]:
+        raise AttributeError("bug")
+
+    harness = Harness(read_state=read)
+
+    result = harness.call(era_mode, approve_handler)
+
+    assert result.is_error
+    assert harness.prompts == []
+    assert harness.writes == []
 
 
 def _approval_round_trip(
@@ -269,7 +285,7 @@ def _approval_round_trip(
                             allow_input_required=True,
                         )
                     )
-                except Exception as exc:  # noqa: BLE001
+                except MCPError as exc:
                     outcomes.append(exc)
             return outcomes
 
