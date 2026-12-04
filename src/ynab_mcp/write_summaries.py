@@ -226,6 +226,14 @@ def render_payee_rename(names: NameDirectory, payee_id: str, new_name: str) -> s
                 f'"{current}" into it. This can\'t be undone.'
             )
             break
+    else:
+        if payee_id not in names.payees:
+            # No payee names loaded, so the merge check above couldn't run.
+            lines.append(
+                f'  - Couldn\'t check whether a payee named "{one_line(new_name)}" '
+                "already exists. If one does, YNAB will merge into it. This can't "
+                "be undone."
+            )
     return _prompt(f'Rename payee in budget "{one_line(names.budget)}"?', lines)
 
 
@@ -720,7 +728,7 @@ def pending_scheduled_write(
     label = f"scheduled transaction {one_line(scheduled_transaction_id)}"
 
     def read_state() -> dict[str, ItemState | None]:
-        if scheduled_transaction_id is None:
+        if operation == "create" or scheduled_transaction_id is None:
             return {}
         api = ynab.ScheduledTransactionsApi(client)
         try:
@@ -934,7 +942,7 @@ def _read_transactions(
             str(transaction.id): _transaction_state(transaction)
             for transaction in list_transactions(client, budget_id)
         }
-        return {f"transaction {i}": found.get(i) for i in transaction_ids}
+        return {f"transaction {one_line(i)}": found.get(i) for i in transaction_ids}
 
     api = ynab.TransactionsApi(client)
     states: dict[str, ItemState | None] = {}
@@ -946,9 +954,11 @@ def _read_transactions(
                 )
             ).data.transaction
         except YNAB_READ_ERRORS:
-            states[f"transaction {transaction_id}"] = None
+            states[f"transaction {one_line(transaction_id)}"] = None
         else:
-            states[f"transaction {transaction_id}"] = _transaction_state(transaction)
+            states[f"transaction {one_line(transaction_id)}"] = _transaction_state(
+                transaction
+            )
     return states
 
 
@@ -974,7 +984,7 @@ def pending_transactions_write(
     """
     existing_ids = list(
         dict.fromkeys(
-            one_line(operation["id"])
+            str(operation["id"])
             for operation in operations
             if operation["action"] in ("update", "delete")
         )

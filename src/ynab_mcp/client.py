@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from typing import TypeVar
 
+import pydantic
 import tenacity
 import urllib3
 import ynab
@@ -26,10 +27,11 @@ YNAB_READ_ERRORS: tuple[type[Exception], ...] = (
     ynab.ApiException,
     ToolError,
     urllib3.exceptions.HTTPError,
+    pydantic.ValidationError,
 )
-"""The failures a YNAB read can raise: an API error, a tool's translated error, or
-a network error. Catch these, never ``Exception``, where a failed read should only
-degrade output, so a programming error still surfaces."""
+"""The failures a YNAB read can raise: an API error, a tool's translated error, a
+network error, or a response the SDK can't parse. Catch these, never ``Exception``,
+where a failed read should only degrade output, so a programming error surfaces."""
 
 
 def build_api_client(settings: Settings) -> ynab.ApiClient:

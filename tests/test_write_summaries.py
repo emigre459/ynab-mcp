@@ -4,6 +4,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+import pydantic
 import urllib3
 import ynab
 from fastmcp.exceptions import ToolError
@@ -739,3 +740,67 @@ def test_read_state_lets_a_bug_surface(mocker: MockerFixture, reads: object) -> 
     """A programming error in a state read propagates, not "unavailable"."""
     with pytest.raises(AttributeError):
         reads(mocker, AttributeError("bug"))()  # type: ignore[operator]
+
+
+def test_payee_rename_warns_when_merge_check_could_not_run() -> None:
+    """Without payee names, the prompt says the irreversible-merge check didn't run."""
+    names = NameDirectory(budget="Example Budget")
+
+    text = render_payee_rename(names, "p1", "Amazon")
+
+    assert "Couldn't check" in text
+    assert "can't be undone" in text
+
+
+def test_payee_rename_no_caution_when_names_loaded() -> None:
+    """With names loaded and no clash, there's no merge caution."""
+    text = render_payee_rename(_NAMES, "p1", "Amazon Prime")
+
+    assert "Couldn't check" not in text
+    assert "merge" not in text
+
+
+def test_unparseable_ynab_response_marks_item_unavailable(
+    mocker: MockerFixture,
+) -> None:
+    """A response the SDK can't parse is a failed read, not a crash."""
+    error = pydantic.ValidationError.from_exception_data("Transaction", [])
+
+    states = _bulk_reads(mocker, error)()  # type: ignore[operator]
+
+    assert list(states.values()) == [None]
+
+
+def test_bulk_reads_the_raw_id_it_writes(mocker: MockerFixture) -> None:
+    """The re-check reads the same id the write uses; only the label is cleaned."""
+    api = mocker.patch("ynab.TransactionsApi").return_value
+    api.get_transaction_by_id.return_value = SimpleNamespace(
+        data=SimpleNamespace(transaction=_detail("t1"))
+    )
+
+    states = pending_transactions_write(
+        object(),  # type: ignore[arg-type]
+        "b",
+        [{"action": "delete", "id": "t1\n"}],
+    ).read_state()
+
+    api.get_transaction_by_id.assert_called_once_with(
+        plan_id="b", transaction_id="t1\n"
+    )
+    assert list(states) == ["transaction t1"]
+
+
+def test_scheduled_create_reads_nothing(mocker: MockerFixture) -> None:
+    """A create never re-checks, even if a stray id was passed."""
+    api = mocker.patch("ynab.ScheduledTransactionsApi").return_value
+
+    states = pending_scheduled_write(
+        object(),  # type: ignore[arg-type]
+        "b",
+        "create",
+        "s1",
+        {},
+    ).read_state()
+
+    assert states == {}
+    api.get_scheduled_transaction_by_id.assert_not_called()
