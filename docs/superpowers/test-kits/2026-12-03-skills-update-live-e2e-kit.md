@@ -54,11 +54,13 @@ appear in the repo-level list.
 
 ```bash
 gh workflow run skills-update.yml --repo emigre459/ynab-mcp
-sleep 10; gh run list --workflow skills-update.yml --repo emigre459/ynab-mcp --limit 1
-gh run watch --repo emigre459/ynab-mcp "$(gh run list --workflow skills-update.yml --repo emigre459/ynab-mcp --limit 1 --json databaseId --jq '.[0].databaseId')"
+sleep 10; gh run list --workflow skills-update.yml --event workflow_dispatch --repo emigre459/ynab-mcp --limit 1
+gh run watch --repo emigre459/ynab-mcp "$(gh run list --workflow skills-update.yml --event workflow_dispatch --repo emigre459/ynab-mcp --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
-Expected: the run concludes `success`.
+Expected: the run concludes `success`. Check that the listed run started just now: a
+nightly run from before step 2 fails ("No SKILLS_UPDATE_APP_CLIENT_ID ...") and is
+expected. If the list shows an older run, wait a few seconds and list again.
 
 ## 5. The update PR exists and its CI runs
 

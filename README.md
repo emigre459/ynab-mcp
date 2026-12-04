@@ -157,6 +157,15 @@ org secrets), so a personal repo is onboarded by hand:
      --repo <owner>/<repo> --environment-only
    ```
 
+   A repo whose `skills-lock.json` is still on v0.4.x vendors a script without
+   `--environment-only`. Fetch the v0.5.1 copy and run that instead:
+
+   ```bash
+   gh api "repos/emigre459/agentic-ai-dev-template/contents/.agents/skills/upgrade-deps/scripts/setup_skills_update_app.py?ref=v0.5.1" \
+     --jq .content | base64 -d > /tmp/setup_skills_update_app.py
+   python3 /tmp/setup_skills_update_app.py --repo <owner>/<repo> --environment-only
+   ```
+
 4. **Set the environment secrets** (each command prompts for the value). The
    Client ID is on the App's settings page (`Iv23li...`, not the numeric App
    ID); generate a new private key there and paste the `.pem` contents:

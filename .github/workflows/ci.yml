@@ -6,6 +6,10 @@ on:
   pull_request:
   merge_group:
 
+# Every job only reads the repo (checkout, make targets, the drift check).
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
