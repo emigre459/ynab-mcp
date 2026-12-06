@@ -109,7 +109,13 @@ gh run list --workflow release.yml --event workflow_dispatch --json databaseId,c
 gh run watch <run-id> --exit-status
 ```
 
-Take the run whose `createdAt` is after the recorded time: a run from before the dispatch (or from someone else) can sit in the list. If none is that recent yet, list again after a few seconds. The workflow does nothing unless it runs on `main`, and it fails without publishing when release-drafter would publish a version other than `version` (a label changed since Step 2), or when the tag is missing or not at `main`'s head (something merged after the push). If the run fails, report the failure and stop: do not retry the publish unasked. After a version mismatch, go back to Step 1, and get a fresh OK before publishing. After a tag not at `main`'s head, handle the stale tag as above.
+Take the run whose `createdAt` is after the recorded time: a run from before the dispatch (or from someone else) can sit in the list. If none is that recent yet, list again after a few seconds. The workflow does nothing unless it runs on `main`, and it fails without publishing when release-drafter would publish a version other than `version` (a label changed since Step 2), or when the tag is missing or not at `main`'s head (something merged after the push). `gh run watch --exit-status` fails when any job in the run fails, so judge the release by its publish job:
+
+```bash
+gh run view <run-id> --json jobs --jq '.jobs[] | select(.name == "publish release") | .conclusion'
+```
+
+If that is not `success`, report the failure and stop: do not retry the publish unasked. If it is `success`, the release is out: when a later job failed, report that job's failure by name, then go on to Step 6. After a version mismatch, go back to Step 1, and get a fresh OK before publishing. After a tag not at `main`'s head, handle the stale tag as above.
 
 ## Step 6: Verify and report
 
