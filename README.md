@@ -105,3 +105,77 @@ budget. Via MCP Inspector (or any MCP client pointed at `uv run ynab-mcp`):
    purchase) should NOT appear in `analyze-category-trends`'s output
    unless it's a recurring pattern — that's the majority-of-months rule
    working as intended.
+
+## Keeping the agent skills up to date
+
+The dev-workflow skills in `.agents/skills/` listed in `skills-lock.json` are
+vendored from [`emigre459/agentic-ai-dev-template`](https://github.com/emigre459/agentic-ai-dev-template)
+and pinned to a release tag. Two pieces keep them current and unedited:
+
+- **Nightly update PR** (`.github/workflows/skills-update.yml`): every night,
+  after any merge to `main` that changes `skills-lock.json`, and on demand from
+  the Actions tab ("skills update" → Run workflow), it opens or refreshes one
+  "Update agent skills" PR that moves tag-pinned skills to the template's newest
+  release. It turns on auto-merge, so the PR lands once its required checks pass,
+  and closes itself when `main` already has the updates. It pushes as the shared
+  `emigre459-skills-update` GitHub App, whose secrets
+  (`SKILLS_UPDATE_APP_CLIENT_ID`, `SKILLS_UPDATE_APP_PRIVATE_KEY`) live in the
+  `skills-update` environment, which only `main` may use.
+- **`skills drift` check** (a required job in `ci.yml`): fails any PR where a
+  vendored skill no longer matches its `computedHash` in `skills-lock.json`. To
+  fix it, revert the edit and put repo-specific behavior in
+  `.agents/skill-config/<skill>.md`, `.agents/rules/` or `AGENTS.md`; changes to
+  a skill itself go upstream as a PR to the template. To reproduce locally, first
+  `git clean -n .agents/skills`: an untracked file (e.g. `.DS_Store`) inside a
+  skill folder changes its hash.
+
+Both workflows call the template's actions at a fixed tag (currently `v0.5.1`).
+A skills update never rewrites them: when moving to a newer tag, recopy
+`skills-update.yml` from that tag and redo its one `uses:` line.
+
+### Onboarding another consumer repo onto the shared App
+
+`emigre459-skills-update` is one App shared by all of the owner's consumer repos.
+The setup script's `--existing-app` option only works for org repos (it shares
+org secrets), so a personal repo is onboarded by hand:
+
+1. **Install the App on the repo:** open
+   `https://github.com/apps/emigre459-skills-update/installations/new` (the App is
+   private, so only its owner sees this page) → Configure → add the repo under
+   "Only select repositories".
+2. **Add the workflows:** copy `.github/workflows/skills-update.yml` and the
+   `skills-drift` job from this repo's `ci.yml` (keep its `pull_request`,
+   `push` to `main` and `merge_group` triggers).
+3. **Create the environment** once step 2 is merged (the script refuses until
+   the default branch's `skills-update.yml` runs in the environment): from the
+   new repo's checkout, run the template's setup script with `--environment-only`
+   (v0.5.0 or later; it creates the `skills-update` environment limited to the
+   default branch):
+
+   ```bash
+   python3 .agents/skills/upgrade-deps/scripts/setup_skills_update_app.py \
+     --repo <owner>/<repo> --environment-only
+   ```
+
+   A repo whose `skills-lock.json` is still on v0.4.x vendors a script without
+   `--environment-only`. Fetch the v0.5.1 copy and run that instead:
+
+   ```bash
+   gh api "repos/emigre459/agentic-ai-dev-template/contents/.agents/skills/upgrade-deps/scripts/setup_skills_update_app.py?ref=v0.5.1" \
+     --jq .content | base64 -d > /tmp/setup_skills_update_app.py
+   python3 /tmp/setup_skills_update_app.py --repo <owner>/<repo> --environment-only
+   ```
+
+4. **Set the environment secrets** (each command prompts for the value). The
+   Client ID is on the App's settings page (`Iv23li...`, not the numeric App
+   ID); generate a new private key there and paste the `.pem` contents:
+
+   ```bash
+   gh secret set SKILLS_UPDATE_APP_CLIENT_ID --env skills-update --repo <owner>/<repo>
+   gh secret set SKILLS_UPDATE_APP_PRIVATE_KEY --env skills-update --repo <owner>/<repo>
+   gh secret list --env skills-update --repo <owner>/<repo>
+   ```
+
+5. **Require the check and prove it:** add `skills drift` to the `main`
+   ruleset's required checks, then run "skills update" once from the Actions
+   tab after the workflow is on `main`.
