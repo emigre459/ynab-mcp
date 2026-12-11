@@ -29,7 +29,7 @@ prose names no vendor; read this file before interpreting a review when
   message on its own limit, not a review), and run one local round on the final
   head; never post a second one for coverage (repeated full reviews don't converge,
   they just sample more, and each spends quota).
-- **(observed)** **How a full review ends.** CodeRabbit replies to each command with
+- **(observed)** **How a full review ends (v1 behavior; still honored when a reply exists).** CodeRabbit replies to each command with
   a comment starting `<!-- This is an auto-generated reply by CodeRabbit -->`
   (`command_reply_marker`) and edits it in place when the review ends. An
   incremental command's reply carries the same marker, so `reviewer_state.py` reads
@@ -46,7 +46,7 @@ prose names no vendor; read this file before interpreting a review when
   | `⚠️ Action not completed` / `Pull request base or head changed.` | `failed`: the same abort (a push, or `main` moving under it) | observed on a CodeRabbit trial |
   | `Review finished.` + the incremental note | never a full review |
 
-- **(observed)** **How an incremental review ends.** The reply to
+- **(observed)** **How an incremental review ends (v1 behavior; still honored when a reply exists).** The reply to
   `@coderabbitai review` carries the incremental note ("CodeRabbit is an
   incremental review system…"), and the `incremental_review_*_pattern` fields
   require it. `reviewer_state.py` reports the reply to the newest trigger as
@@ -220,11 +220,9 @@ prose names no vendor; read this file before interpreting a review when
 
 ## Detecting a result
 
-- **(observed)** Check name: `CodeRabbit`. On the repos we've seen it is a **commit
-  status** posted by the CodeRabbit app, not a check run: query it with
-  `repos/<owner>/<repo>/commits/<sha>/statuses`, not `check-runs`. CodeRabbit's docs
-  describe a check run as well, so it can be either; `gh pr checks` lists both
-  kinds.
+- **(observed)** Check name: `CodeRabbit`. It is a **check run** from the CodeRabbit
+  app on the v2 harness (below), and was a commit status on the older repos we saw;
+  `gh pr checks` lists both kinds. `completion_signals` reads the check run (below).
 - **(observed)** **A green `CodeRabbit` check does NOT mean the head was reviewed.**
   On a push it doesn't review (auto-review off, a label gate, or a paused
   auto-review), it posts `success` with "Review skipped: …", and a rate-limited push
@@ -290,6 +288,30 @@ prose names no vendor; read this file before interpreting a review when
 - The walkthrough also carries pre-merge "checks" warnings (e.g. out-of-scope
   changes) — those are not inline findings and don't affect the verdict; read them
   as ordinary PR feedback.
+
+## v2 review harness (2026-12)
+
+- **(observed)** Seen on a consumer repo in 2026-12, live since about 2026-12-06:
+  - CodeRabbit posts **no command reply** ("Full review finished" / "Review
+    finished"), so the reply tables above never match and a request stays `pending`
+    on replies alone.
+  - Reviews open `## Actionable comments` with **no count**, so neither
+    `findings_pattern` nor `clean_pattern` matches. The verdict comes from the
+    threads: `findings` (open threads plus unthreaded findings) or `pass`.
+  - A **clean full review submits no review at all**. Its only trace is the check
+    run and an edit to the summary comment.
+  - The `CodeRabbit` check is a **check run**: it starts about 20 s after the
+    request, on the head at that time, its title is `Finished` on success, and it
+    completes about 10 s after the review is submitted.
+- **`completion_signals`** (shipped in `.github/pr-reviewer.json`) read those
+  records instead of the wording: a `check` on `CodeRabbit` from `check_run`
+  (`not_reviewed_pattern` `(?i)\b(?:skipped|rate[- ]limited)\b`, since a skipped
+  review can still end `success`) and a `review` (a submitted review with text; an
+  empty one only holds thread replies). Per CodeRabbit's docs a skipped review ends
+  the check `skipped` and a rate-limited one `neutral` (ignored here: the
+  rate-limit fields speak). A reply that matches a v1 pattern still decides first.
+- Reading check runs needs `checks: read` on the gate workflow. Without it a clean
+  full review stays `pending` until the workflow gains it (see the README).
 
 ## CODEOWNERS and `review-gate`
 
