@@ -3,98 +3,98 @@
   "skills": {
     "build-from-issue": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/build-from-issue/SKILL.md",
       "computedHash": "770d8e94582540ec950ba459159d76cf0171c078bbe65dac8c899f3fef3f0c44"
     },
     "clean-up-kanban": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/clean-up-kanban/SKILL.md",
       "computedHash": "6f0855741baff85a773f2e80df08425ed621d856de4496d0c5a43cd589f49ad9"
     },
     "daily-update": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/daily-update/SKILL.md",
       "computedHash": "f3df2b924a3ce5f90f50c847e09b2fa73a4c397fced11cdc0ec78e2660925d39"
     },
     "explain-diff": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/explain-diff/SKILL.md",
       "computedHash": "cbe384faa49bfb2a67aba47cce9be648dc4ff791802f51fdd5738456e26de21d"
     },
     "explain-diff-merge-review": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/explain-diff-merge-review/SKILL.md",
       "computedHash": "cc356dbd9d657043a774c97a5b1ddc5b61c690b4b7c04c9168895e34b723b160"
     },
     "plan-issues": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/plan-issues/SKILL.md",
       "computedHash": "7188b806d70977c7006be442b5544ff17a59cb515f190e4b13597a0fb390043f"
     },
     "pr-check": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/pr-check/SKILL.md",
       "computedHash": "38db2b04c9c4a62f742afc24da1c9d9dde25faae40c3d0d46662b2829c3de179"
     },
     "release": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/release/SKILL.md",
       "computedHash": "a5794e3b54a290fc8044efb5c45b1fb5339729fc970f81bd4ae2f903e71943ea"
     },
     "resolve-pr-concerns": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/resolve-pr-concerns/SKILL.md",
-      "computedHash": "722009aff8aab9623eb7e478929943861711bfd4a2aea1f707ccf85dbb613d8b"
+      "computedHash": "270ce76a9329a4028b27322c16dc47b2beeb7530c22d15c92ce8696b904b4b23"
     },
     "review-skill": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/review-skill/SKILL.md",
       "computedHash": "851fcc0e3b72dd5c533d16d8f4531143bd42283a82996253f9fea0a995376027"
     },
     "run-tests": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/run-tests/SKILL.md",
       "computedHash": "40d7eaffb560f05c616d4c88a6ad0eb39c8a5aedd4627a855c828bc10fc161c1"
     },
     "update-project-memory": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/update-project-memory/SKILL.md",
       "computedHash": "900076a8043979e2ff814c8d6bef6f5d953437bd5737c1c6799d5ff30c82818f"
     },
     "upgrade-deps": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/upgrade-deps/SKILL.md",
       "computedHash": "14ceffda95463005909bef9fe6b9f39e5fc9402fc8c6c5c79b7e8331c9ec3f59"
     },
     "write-teaching-notebook": {
       "source": "emigre459/agentic-ai-dev-template",
-      "ref": "v0.5.1",
+      "ref": "v0.6.0",
       "sourceType": "github",
       "skillPath": ".agents/skills/write-teaching-notebook/SKILL.md",
       "computedHash": "b0cedd8dd6520251e5c118b297330cecf1e825db6190521fdb2ebddc3ee1009e"
