@@ -5,13 +5,20 @@ The PR reviewer's own status check passes on heads it never reviewed (skipped or
 rate-limited pushes), so a ruleset should require this status instead. It is green
 only when the configured reviewer (``.github/pr-reviewer.json``) has a verdict on the
 current head AND its final full review finished -- the state ``reviewer_state``
-reports. A verdict carried onto a rebase-only head (``verdict_carried_from``) counts
-like one on the head itself. A reviewer with a local review runs its fix rounds off
-the PR, so its gate is the final full review finished, whatever the head. Its open
-threads block the merge through the ruleset's required conversation resolution when
-the default branch's rules require it (resolving a thread fires no Actions event, so
-a status would lag); otherwise the gate itself fails while any is open, and the
-periodic sweep picks up the resolution.
+reports -- and, unless the PR base branch's rulesets require conversation
+resolution, none of the reviewer's threads is open. A verdict carried onto a
+rebase-only head (``verdict_carried_from``) counts like one on the head itself. A
+reviewer with a local review runs its fix rounds off the PR, so its gate is the final
+full review finished, whatever the head.
+
+Any reviewer's open threads block the merge through the rulesets' required
+conversation resolution when the PR base branch's rules require it (resolving a
+thread fires no Actions event, so a status would lag). Otherwise the gate itself
+fails while any is open, on every passing path (the docs-only and skills-update
+lanes too), and the periodic sweep picks up the resolution. Only rulesets are read:
+classic branch protection's conversation-resolution setting isn't, so with only that
+setting the gate also waits on the threads. A review comment the GraphQL thread
+index doesn't list yet holds the gate as pending until it does.
 
 A repo may opt in to a skills-update lane (``.github/skills-update-lane.json``): the
 update workflow's own PR (its bot author, its branch, this repo, no fork, and a head
@@ -30,8 +37,8 @@ passes as "docs-only: no review required" without a reviewer verdict. The templa
 ships no such file, so with it absent no PR is docs-only; a malformed file or a
 capped file list fails closed the same way. CODEOWNERS alone turns the status on:
 with no reviewer configured (``"active": null``) the status is the ownership half
-only. A CODEOWNERS file that names no user owner (empty, or only team, email or
-unsupported-syntax lines, which ``path_owners`` skips) counts as no file. With
+only. A CODEOWNERS file that names no user owner (empty, or only team or email
+lines, which ``path_owners`` skips, or lines GitHub skips) counts as no file. With
 neither, nothing is posted. Run by
 ``.github/workflows/review-gate.yml`` from the default branch's checkout, never from
 PR code, so a PR can't loosen the CODEOWNERS that gates it.
@@ -398,6 +405,43 @@ def _post_again(name: str, command: object) -> str:
     )
 
 
+def _thread_hold(
+    state: Mapping[str, Any], *, threads_enforced: bool
+) -> tuple[str, str] | None:
+    """Return the status the reviewer's threads hold the gate at, or None.
+
+    When the PR base branch's rulesets require conversation resolution, the threads
+    block the merge there, not here: resolving a thread fires no Actions event, so a
+    status computed from them would lag. Without that rule nothing else holds them,
+    so an open thread fails the gate (the periodic sweep clears it once resolved),
+    and a review comment the GraphQL thread index hasn't listed yet keeps it pending:
+    its thread's state is unknown until the index catches up.
+
+    Parameters
+    ----------
+    state : Mapping[str, Any]
+        Reviewer state as returned by ``reviewer_state.collect_state``.
+    threads_enforced : bool
+        Whether the PR base branch's rulesets require review threads resolved.
+
+    Returns
+    -------
+    tuple[str, str] or None
+        ``failure`` naming the open threads, ``pending`` naming the unindexed ones,
+        or None when the threads don't hold the gate.
+    """
+    if threads_enforced:
+        return None
+    name = state["reviewer_name"]
+    open_threads = len(state.get("open_findings") or [])
+    if open_threads:
+        return "failure", _clip(f"{open_threads} {name} thread(s) still open")
+    unindexed = state.get("unindexed_threads") or 0
+    if unindexed:
+        return "pending", _clip(f"waiting for {unindexed} {name} thread(s) to index")
+    return None
+
+
 def gate_status(
     state: Mapping[str, Any], *, threads_enforced: bool = False
 ) -> tuple[str, str]:
@@ -408,8 +452,10 @@ def gate_status(
     state : Mapping[str, Any]
         Reviewer state as returned by ``reviewer_state.collect_state``.
     threads_enforced : bool, default False
-        Whether the default branch's rules require review threads resolved; only a
-        locally reviewed PR reads it (``_local_gate_status``).
+        Whether the PR base branch's rulesets require review threads resolved
+        (rulesets only; classic branch protection isn't read). Without that rule a
+        reviewed head with any reviewer thread open fails here, and one with a
+        thread not yet indexed is pending (``_thread_hold``).
 
     Returns
     -------
@@ -438,6 +484,9 @@ def gate_status(
     final = state["final_review_outcome"]
     command = state.get("final_review_comment")
     if final in ("finished", "not_required"):
+        hold = _thread_hold(state, threads_enforced=threads_enforced)
+        if hold is not None:
+            return hold
         source = state.get("verdict_carried_from")
         if source:
             why = (
@@ -473,18 +522,14 @@ def _local_gate_status(
     Fixes pushed after the full review move the head, and are re-checked locally
     rather than by another PR review (which would spend the scarce PR quota). So
     the gate needs the full review finished, not a verdict on the current head.
-    When the default branch's rules require conversation resolution, the
-    reviewer's open threads block the merge there, not here: resolving a thread
-    fires no Actions event, so a status computed from them would lag. Without
-    that rule nothing else holds them, so the gate fails while any is open (the
-    periodic sweep clears it once they're resolved).
+    The reviewer's threads are held as for any reviewer (``_thread_hold``).
 
     Parameters
     ----------
     state : Mapping[str, Any]
         Reviewer state as returned by ``reviewer_state.collect_state``.
     threads_enforced : bool
-        Whether the default branch's rules require review threads resolved.
+        Whether the PR base branch's rulesets require review threads resolved.
 
     Returns
     -------
@@ -506,9 +551,9 @@ def _local_gate_status(
         )
     if final not in ("finished", "not_required"):
         return "failure", _clip(f"unrecognized final-review outcome: {final}")
-    open_threads = len(state.get("open_findings") or [])
-    if open_threads and not threads_enforced:
-        return "failure", _clip(f"{open_threads} {name} thread(s) still open")
+    hold = _thread_hold(state, threads_enforced=threads_enforced)
+    if hold is not None:
+        return hold
     local = (
         "local review"
         if state["local_review"].get("reviewed_head")
@@ -586,7 +631,7 @@ def _codeowners_rules() -> list[path_owners.Rule] | None:
     """Return the checkout's CODEOWNERS rules, or None when there are none to enforce.
 
     A file naming no user owner (empty, ownerless, or only lines ``path_owners``
-    skips) gates nothing, so it counts as no file: the gate stays invisible.
+    drops or skips) gates nothing, so it counts as no file: the gate stays invisible.
     """
     path = path_owners.find_codeowners(REPO_ROOT)
     if path is None:
@@ -709,16 +754,19 @@ def _skills_update(
     return head, skills_update_status(pull, listed, lane, folders, repo, pusher)
 
 
-def _threads_enforced(repo: str) -> bool:
-    """Return whether the default branch's rules require review threads resolved.
+def _threads_enforced(repo: str, base: str | None = None) -> bool:
+    """Return whether ``base``'s rules require review threads resolved.
 
-    Reads the rules through ``merge_gate`` (one rules reader for both gates). A 404
-    or a failed read counts as not enforced, so the gate waits on the threads itself
-    rather than passing a PR nothing would hold.
+    ``base`` is the PR's base branch; without one, the default branch. Reads the
+    rules through ``merge_gate`` (one rules reader for both gates). A 404 or a failed
+    read counts as not enforced, so the gate waits on the threads itself rather than
+    passing a PR nothing would hold.
     """
     try:
-        repository = reviewer_state._gh_json(["api", f"repos/{repo}"])
-        rules = merge_gate.branch_rules(repo, str(repository["default_branch"]))
+        if not base:
+            repository = reviewer_state._gh_json(["api", f"repos/{repo}"])
+            base = str(repository["default_branch"])
+        rules = merge_gate.branch_rules(repo, base)
     except (subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
         print(f"{repo}: rules unreadable, gating on threads: {exc}", file=sys.stderr)
         return False
@@ -798,22 +846,24 @@ def _want(
         # A workflow annotation: the gate still runs, on the review signal alone.
         print(f"::warning::{signal['remedy']}")
     head_sha = state["head_sha"]
+    # Rules are read whenever the reviewer's threads could hold the gate, and only
+    # then: with none open or unindexed there is nothing for them to decide.
+    enforced = bool(
+        (state.get("open_findings") or state.get("unindexed_threads"))
+        and _threads_enforced(repo, state.get("base_ref"))
+    )
+    # The lanes need no review, but the reviewer's threads still hold them: a
+    # reviewer that left threads anyway is answered before the PR merges.
+    hold = _thread_hold(state, threads_enforced=enforced)
     _, lane_pass = _skills_update(repo, pr, head_sha)
     if lane_pass is not None:
-        return head_sha, lane_pass
+        return head_sha, hold or lane_pass
     owners = ownership_gate_status(repo, pr, head_sha)
     if owners is not None and owners[0] == "failure":
         return head_sha, owners
     docs_only = _docs_only(repo, pr, head_sha)
     if docs_only is not None:
-        return head_sha, docs_only
-    # Rules are read only when they decide something: a locally reviewed PR with an
-    # open reviewer thread.
-    enforced = bool(
-        (state.get("local_review") or {}).get("configured")
-        and state.get("open_findings")
-        and _threads_enforced(repo)
-    )
+        return head_sha, hold or docs_only
     return head_sha, gate_status(state, threads_enforced=enforced)
 
 
