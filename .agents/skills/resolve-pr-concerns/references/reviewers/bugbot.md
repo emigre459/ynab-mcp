@@ -103,16 +103,22 @@ If the default branch has a CODEOWNERS file (`.github/CODEOWNERS`, `CODEOWNERS` 
 `docs/CODEOWNERS`), `review-gate` also fails while a changed path's owner hasn't
 approved the head (`@<owner> must approve: …`), whatever Bugbot's verdict. It resolves
 user logins only: a CODEOWNERS line naming a team (`@org/team`) or an email owner,
-alone or beside users, is skipped by this gate (as is a line with `!`, `[...]` or `\`
-in its pattern) and its paths are left to GitHub's own "Require review from Code
-Owners" rule, so turn that rule on if you rely on team owners. Without a CODEOWNERS
-file, or with one naming no user owner, the ownership half does nothing.
+alone or beside users, is skipped by this gate and its paths are left to GitHub's own
+"Require review from Code Owners" rule, so turn that rule on if you rely on team
+owners. A line GitHub itself skips (an unescaped `[` or `]`, a bad `\` escape, `***`,
+a malformed owner) is ignored as GitHub ignores it, so an earlier line gates its
+paths. Without a CODEOWNERS file, or with one naming no user owner, the ownership half
+does nothing.
 
 ## Threads
 
 - `self_resolves_threads: true` — Bugbot resolves its own addressed threads once a
   later push fixes them (observed on real PRs). `resolve-pr-concerns` Step 4d still
   replies with the fix SHA; if the bot already resolved the thread, don't re-open it.
+- When the base branch's rulesets don't require conversation resolution,
+  `review-gate` fails with `N Cursor Bugbot thread(s) still open` while any of its
+  threads is open. Once Bugbot resolves its own, the gate clears on the next event
+  that re-runs it, or at the latest on its periodic sweep.
 
 ## Config
 

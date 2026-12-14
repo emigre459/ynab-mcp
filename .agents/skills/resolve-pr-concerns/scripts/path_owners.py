@@ -7,15 +7,32 @@ such file must approve the PR's head. GitHub's own "require code owner review" c
 express that: an author's approval never counts, so the owner of everything could
 never merge their own PR without a bypass.
 
-This gate resolves user logins only. A line naming a team (``@org/team``) or an email
-owner, alone or beside users, is *skipped*: its paths are left to GitHub's own
-code-owner rule, so a team member's approval is never wrongly rejected here. A line
-whose pattern uses syntax GitHub doesn't support (``!``, ``[...]``, ``\``) is
-skipped too. A skipped line still takes part in last-match-wins (matched as
-written), so a path whose last matching line is skipped is ungated by this gate.
-Parsing never raises. GitHub auto-requests a review from every owner the file names,
-so a path open to its users gets an ownerless line rather than those users as
-owners. Stdlib only: ``review_gate.py`` runs without the project installed.
+Lines are read as GitHub reads them. A line GitHub skips is *dropped*, as if absent:
+an unescaped ``[`` or ``]``, a ``\`` escaping anything but a space, a tab, ``#``,
+``[``, ``]`` or ``\``, ``***``, or an owner that isn't ``@user``, ``@org/team`` or an
+email address. So are lines whose pattern GitHub matches to nothing: escaped
+brackets that don't pair up, a slash-less pattern starting with ``\[``, or a
+pattern starting with ``\#`` (GitHub's "About code owners" page: "Escaping a
+pattern starting with ``#`` using ``\`` so it is treated as a pattern and not a
+comment doesn't work"). Escaped characters elsewhere are literal, ``\#`` included;
+an unescaped ``#`` starts a comment. ``!`` is not negation:
+with a slash in the pattern it's a literal character; without one GitHub drops it
+and matches files of that name only, not directories.
+
+This gate resolves user logins only. A valid line naming a team (``@org/team``) or
+an email owner, alone or beside users, is *skipped* (delegated): its paths are left
+to GitHub's own code-owner rule, so a team member's approval is never wrongly
+rejected here. A skipped line still takes part in last-match-wins, so a path whose
+last matching line is skipped is ungated by this gate. Parsing never raises.
+GitHub auto-requests a review from every owner the file names, so a path open to its
+users gets an ownerless line rather than those users as owners. Stdlib only:
+``review_gate.py`` runs without the project installed.
+
+Not modelled: GitHub's ``?`` matches one byte, so it misses a multi-byte character
+that ours matches; and GitHub's escaped brackets also match a path that contains the
+backslashes themselves, which ours don't. Enterprise Managed User logins
+(``@handle_shortcode``) aren't recognized, so such a line is dropped and an earlier
+rule gates its paths.
 """
 
 from __future__ import annotations
@@ -30,7 +47,9 @@ CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 _MAX_DESCRIPTION = 140  # GitHub rejects longer status descriptions
 _LOGIN = re.compile(r"@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 _DECISIVE = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
-_UNSUPPORTED = "[]\\"
+_TEAM = re.compile(r"@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9_.-]+")
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]*\.[^@\s]*")
+_ESCAPABLE = frozenset(" \t#[]\\")
 
 
 class Rule(NamedTuple):
@@ -39,14 +58,14 @@ class Rule(NamedTuple):
     Attributes
     ----------
     pattern : str
-        The path pattern as written.
+        The path pattern as written, escapes included.
     owners : tuple[str, ...]
         Lowercased owner logins; empty for an ownerless or a skipped line.
     regex : re.Pattern[str]
         The compiled pattern.
     skipped : bool
-        True when this gate can't resolve the line (a team or email owner, or
-        unsupported pattern syntax): its paths are left to GitHub.
+        True when the line is valid but names a team or email owner, which this
+        gate can't resolve: its paths are left to GitHub.
     """
 
     pattern: str
@@ -70,6 +89,9 @@ def _translate(body: str) -> str:
         elif body[i] == "?":
             out.append("[^/]")
             i += 1
+        elif body[i] == "\\":
+            out.append(re.escape(body[i + 1 : i + 2]))
+            i += 2
         else:
             out.append(re.escape(body[i]))
             i += 1
@@ -82,7 +104,9 @@ def _compile(pattern: str) -> re.Pattern[str]:
     A slash at the start or in the middle anchors the pattern to the repo root;
     otherwise it matches at any depth. A trailing slash matches a directory's
     contents. A pattern naming a directory matches everything in it, except that a
-    wildcard last segment does not recurse (``docs/*`` misses ``docs/a/b.md``).
+    wildcard last segment does not recurse (``docs/*`` misses ``docs/a/b.md``). A
+    slash-less pattern starting with ``!`` drops the ``!`` and matches files only.
+    Escaped characters are literal.
 
     Parameters
     ----------
@@ -94,6 +118,9 @@ def _compile(pattern: str) -> re.Pattern[str]:
     re.Pattern[str]
         A regex to ``fullmatch`` against repo-relative paths.
     """
+    files_only = pattern.startswith("!") and "/" not in pattern
+    if files_only:
+        pattern = pattern[1:]
     dir_only = pattern.endswith("/")
     body = pattern.strip("/")
     anchored = pattern.startswith("/") or "/" in body
@@ -101,18 +128,88 @@ def _compile(pattern: str) -> re.Pattern[str]:
     last = body.rsplit("/", 1)[-1]
     if dir_only:
         suffix = "/.*"
-    elif "*" in last or "?" in last:
+    elif files_only or "*" in last or "?" in last:
         suffix = ""
     else:
         suffix = "(?:/.*)?"
     return re.compile(f"{prefix}{_translate(body)}{suffix}")
 
 
-def _resolvable(pattern: str, owners: Sequence[str]) -> bool:
-    """Return whether this gate can enforce the line: supported syntax, users only."""
-    if pattern.startswith("!") or any(c in pattern for c in _UNSUPPORTED):
+def _tokens(line: str) -> list[str]:
+    """Split a line on unescaped whitespace, up to its first unescaped ``#``.
+
+    Parameters
+    ----------
+    line : str
+        One CODEOWNERS line.
+
+    Returns
+    -------
+    list[str]
+        The pattern then its owners, escapes kept as written.
+    """
+    tokens: list[str] = []
+    current = ""
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if char == "\\":
+            current += line[i : i + 2]
+            i += 2
+            continue
+        if char == "#":
+            break
+        if char.isspace():
+            if current:
+                tokens.append(current)
+            current = ""
+        else:
+            current += char
+        i += 1
+    if current:
+        tokens.append(current)
+    return tokens
+
+
+def _applies(pattern: str, owners: Sequence[str]) -> bool:
+    """Return whether GitHub applies the line: valid syntax, and it can match a path.
+
+    Parameters
+    ----------
+    pattern : str
+        The pattern, escapes kept as written.
+    owners : Sequence[str]
+        The owner tokens.
+
+    Returns
+    -------
+    bool
+        False for a line GitHub skips or whose pattern matches nothing.
+    """
+    if "***" in pattern:
         return False
-    return all(_LOGIN.fullmatch(owner) for owner in owners)
+    opened = closed = 0
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "\\":
+            escaped = pattern[i + 1 : i + 2]
+            if not escaped or escaped not in _ESCAPABLE:
+                return False
+            opened += escaped == "["
+            closed += escaped == "]"
+            i += 2
+        elif char in "[]":
+            return False
+        else:
+            i += 1
+    if opened != closed or (pattern.startswith("\\[") and "/" not in pattern):
+        return False
+    if pattern.startswith("\\#"):
+        return False  # GitHub's docs: escaping a leading ``#`` doesn't work
+    return all(
+        _LOGIN.fullmatch(o) or _TEAM.fullmatch(o) or _EMAIL.fullmatch(o) for o in owners
+    )
 
 
 def parse_codeowners(text: str) -> list[Rule]:
@@ -126,20 +223,20 @@ def parse_codeowners(text: str) -> list[Rule]:
     Returns
     -------
     list[Rule]
-        One rule per pattern line; a line naming a team or email owner, or using
-        unsupported pattern syntax, becomes a rule with no owners and
+        One rule per line GitHub applies (a line it skips is left out). A line
+        naming a team or email owner becomes a rule with no owners and
         ``skipped=True``.
     """
     rules = []
     for raw in text.splitlines():
-        tokens = (
-            raw.split("#", 1)[0].split() if not raw.lstrip().startswith("#") else []
-        )
+        tokens = _tokens(raw)
         if not tokens:
             continue
         pattern, owners = tokens[0], tokens[1:]
+        if not _applies(pattern, owners):
+            continue
         regex = _compile(pattern)
-        if _resolvable(pattern, owners):
+        if all(_LOGIN.fullmatch(owner) for owner in owners):
             rules.append(Rule(pattern, tuple(o[1:].lower() for o in owners), regex))
         else:
             rules.append(Rule(pattern, (), regex, skipped=True))
@@ -182,7 +279,8 @@ def load_rules(path: Path) -> list[Rule]:
     """
     if not path.is_file():
         return []
-    return parse_codeowners(path.read_text(encoding="utf-8", errors="replace"))
+    # utf-8-sig: a BOM would otherwise glue onto the first line's pattern.
+    return parse_codeowners(path.read_text(encoding="utf-8-sig", errors="replace"))
 
 
 def owners_for(rules: Sequence[Rule], path: str) -> tuple[str, ...] | None:

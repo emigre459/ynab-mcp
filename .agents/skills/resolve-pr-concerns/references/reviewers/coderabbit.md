@@ -232,10 +232,12 @@ prose names no vendor; read this file before interpreting a review when
   finished (later fix commits are re-checked locally and on the threads); with
   `local_review` null it also needs a verdict on the current head. Open CodeRabbit
   threads block the merge through the ruleset's required conversation resolution
-  when the default branch's rules require it, not through `review-gate` (resolving
-  a thread fires no Actions event, so a gate counting them lags); otherwise
+  when the base branch's rules require it, not through `review-gate` (resolving a
+  thread fires no Actions event, so a gate counting them lags); otherwise
   `review-gate` itself waits for them, and its periodic sweep clears it once they
-  are resolved.
+  are resolved. Only repository rulesets are read: with classic branch
+  protection's conversation-resolution setting alone, the gate also waits on the
+  threads.
 - **(observed)** Logins: `coderabbitai[bot]` on REST reviews/comments,
   `coderabbitai` as the GraphQL thread author — both listed in `bot_logins`.
 - **(observed)** Findings: a review whose body starts
@@ -310,8 +312,65 @@ prose names no vendor; read this file before interpreting a review when
   empty one only holds thread replies). Per CodeRabbit's docs a skipped review ends
   the check `skipped` and a rate-limited one `neutral` (ignored here: the
   rate-limit fields speak). A reply that matches a v1 pattern still decides first.
+- **(observed)** With auto-review off, marking a draft PR ready for review posts a
+  `CodeRabbit` check run on the head that ends `skipped` ("Review skipped:
+  automatic reviews are disabled") within seconds. Done just as a full review is
+  requested, that skip is the request's earliest check; the full review then runs
+  as a second check run on the same head. The skip closes the request's window to
+  later reviews, except to a run on the same commit that starts once the skip
+  ends (the same second counts): that run (and a review it submits) decides, so
+  the request reads that run's outcome (`finished`, `failed`, or `pending` while
+  it runs) instead of the skip's. Only a skip opens this exception: a first
+  check that ends `neutral` leaves the request `pending`. The passing "Review
+  rate limited" check matches `not_reviewed_pattern`, so it is a skip, and the
+  rate-limit fields drive the retry. A run or review on another commit (a push)
+  still doesn't reopen the window. With the shipped `auto_skip_pattern` (next
+  bullet) this skip never enters the window at all; the same-commit rule is the
+  fallback for an adapter without the pattern.
+- **(observed)** The same skip lands for a PR **opening** (a push likely does the
+  same, inferred, not yet captured): a full review requested within seconds of it
+  sees the `skipped` check "Review skipped: automatic reviews are disabled" about
+  3 s after the request, before its own run starts some 20 s later. The shipped
+  `auto_skip_pattern` leaves that check out of every request's window, so the
+  request reads `pending` until its own run starts, not `failed` (#159).
 - Reading check runs needs `checks: read` on the gate workflow. Without it a clean
   full review stays `pending` until the workflow gains it (see the README).
+
+## actionable-findings-layout:v1 (2026-12)
+
+- **(observed)** Seen on a consumer repo in 2026-12. Reviews open with
+  `<!-- coderabbit-ai-generated:v1 -->` and `<!-- actionable-findings-layout:v1 -->`,
+  then any of:
+  - `**N actionable comments inline**` (singular `**1 actionable comment inline**`)
+    with one `<!-- actionable-inline:<hash> -->` marker per inline thread.
+    `findings_pattern` reads N from it.
+  - `### Architecture review (N)`: each row sits between
+    `<!-- actionable-architecture-row:start -->` and `…:end -->` and has **no
+    thread**. Each row is an `unthreaded_findings` entry.
+  - Body-only findings, under `Additional comments: N` (one `<details>` per file)
+    or `### Additional findings (N)`. Each entry ends in a
+    `<!-- cr-comment:v1:<hash> -->` marker and has **no thread**. Each entry is an
+    `unthreaded_findings` entry.
+- **(observed)** **A review can have no count header at all**: architecture rows
+  and body-only findings, zero inline comments. No summary pattern matches it, so
+  its verdict comes from the head's threads plus its unthreaded findings
+  (`findings`).
+- **(observed)** **The thread index lags the review.** GraphQL `reviewThreads`
+  listed none of a review's inline threads about 3 s after the review was
+  submitted. The review's REST comments are complete at submission.
+- Two vendor-neutral rules in `reviewer_state.py` cover any layout the adapter
+  doesn't yet read:
+  - with no summary on the head, bot reviews that carry top-level review comments
+    read `findings`: the count is the sum of those comments across every bot
+    review on the head, resolved threads included (replies don't count). A
+    summary with a findings count decides instead. A clean summary gives way to
+    any bot review on the head submitted after it (in the same second too; for a
+    walkthrough edited in place, after it was first posted) that has top-level
+    comments or unthreaded findings in its body, counting both;
+  - such a review with no comments can't vouch for itself: its own `review`
+    completion signal says the head was reviewed (so its threads and unthreaded
+    findings count), but only a done reply or a finished `CodeRabbit` check run
+    can make the head `pass`. Without them it reads `none`.
 
 ## CODEOWNERS and `review-gate`
 
@@ -319,10 +378,12 @@ If the default branch has a CODEOWNERS file (`.github/CODEOWNERS`, `CODEOWNERS` 
 `docs/CODEOWNERS`), `review-gate` also fails while a changed path's owner hasn't
 approved the head (`@<owner> must approve: …`), whatever CodeRabbit's verdict. It
 resolves user logins only: a CODEOWNERS line naming a team (`@org/team`) or an email
-owner, alone or beside users, is skipped by this gate (as is a line with `!`, `[...]`
-or `\` in its pattern) and its paths are left to GitHub's own "Require review from
-Code Owners" rule, so turn that rule on if you rely on team owners. Without a
-CODEOWNERS file, or with one naming no user owner, the ownership half does nothing.
+owner, alone or beside users, is skipped by this gate and its paths are left to
+GitHub's own "Require review from Code Owners" rule, so turn that rule on if you rely
+on team owners. A line GitHub itself skips (an unescaped `[` or `]`, a bad `\`
+escape, `***`, a malformed owner) is ignored as GitHub ignores it, so an earlier line
+gates its paths. Without a CODEOWNERS file, or with one naming no user owner, the
+ownership half does nothing.
 
 ## Threads
 
