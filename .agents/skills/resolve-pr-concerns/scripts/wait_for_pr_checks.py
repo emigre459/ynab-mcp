@@ -41,10 +41,13 @@ Behaviour:
   still, then prints UNRESOLVED REVIEW FINDINGS. A failed thread query is reported
   as an ERROR, never as "none unresolved".
 - An explicit ``--config`` that is missing, or any config that is invalid (an
-  active reviewer with no ``check_name``, or with ``bot_logins`` not a non-empty
-  list of logins), exits 64 before any ``gh`` call. An absent DEFAULT config, or
-  ``"active": null``, means no reviewer: wait on CI only (every adapter's check
-  stays soft -- a reviewer app may still be installed).
+  active bot reviewer with no ``check_name``, or with ``bot_logins`` not a
+  non-empty list of logins, or a malformed ``kind: "local"`` adapter), exits 64
+  before any ``gh`` call. An absent DEFAULT config, ``"active": null``, or an
+  active ``kind: "local"`` adapter (the harness's own subagents review and record
+  rounds with ``local_review.py``; it has no bot or check) means no bot to wait
+  for: wait on CI only (every bot adapter's check stays soft -- a reviewer app
+  may still be installed).
 
 Exit codes:
     0  -- all required checks passed (or none were reported)
@@ -439,7 +442,8 @@ def _check_names(config: Any) -> frozenset[str]:
     return frozenset(
         r["check_name"]
         for r in reviewers.values()
-        if isinstance(r, dict) and isinstance(r.get("check_name"), str)
+        if isinstance(r, dict) and r.get("kind") != "local"
+        if isinstance(r.get("check_name"), str)
         if r["check_name"]
     )
 
@@ -499,6 +503,15 @@ def load_reviewer(explicit: str | None) -> Reviewer:
         # never match a review (empty, or not a list of non-empty logins).
         _err(f"PR-reviewer config is invalid for its active reviewer: {exc}")
         raise _Stop(EXIT_USAGE) from exc
+    if adapter.kind == "local":
+        # The harness's own subagents review; there is no bot to wait for. Validated
+        # above, then handled like "active": null (CI only, no expected bots).
+        _err(
+            f"NOTE: the active reviewer is {adapter.display_name} -- its review is "
+            "an agent-run round recorded by local_review.py, so waiting on CI only "
+            "(plus Copilot, and any --expected-bot)."
+        )
+        return Reviewer(None, path, _check_names(raw))
     return Reviewer(adapter, path, _check_names(raw))
 
 
