@@ -14,8 +14,8 @@ full review finished, whatever the head.
 Any reviewer's open threads block the merge through the rulesets' required
 conversation resolution when the PR base branch's rules require it (resolving a
 thread fires no Actions event, so a status would lag). Otherwise the gate itself
-fails while any is open, on every passing path (the docs-only and skills-update
-lanes too), and the periodic sweep picks up the resolution. Only rulesets are read:
+fails while any is open, on every passing path (the docs-only, skills-update and
+release-pin lanes too), and the periodic sweep picks up the resolution. Only rulesets are read:
 classic branch protection's conversation-resolution setting isn't, so with only that
 setting the gate also waits on the threads. A review comment the GraphQL thread
 index doesn't list yet holds the gate as pending until it does.
@@ -28,6 +28,13 @@ changed and renamed-from path is ``skills-lock.json`` or inside a tag-pinned ski
 folder passes as "skills-update: tag-pinned skills only, no review required" on BOTH
 halves, before the CODEOWNERS half is read. Any other PR, or no lane file, falls
 through to the order below.
+
+The skills' source repo has a release-pin lane (``.github/release-pin-lane.json``,
+which names only the bot) for the PR its ``release.yml`` opens after each release. It
+passes on both halves under the same proof of who opened and pushed it, and only from
+a ``release-pin-vX.Y.Z`` branch of this repo into the default branch, modifying
+``.github/template-skills-lock.json`` and nothing else. No review reads that PR, so
+the lock's content is held by the required ``skills drift`` check instead.
 
 With a CODEOWNERS file (see ``path_owners``), a PR touching a path its author
 doesn't own also needs that path's owner to approve the head; that half is reported
@@ -78,6 +85,15 @@ SKILLS_UPDATE_STATUS = (
     "success",
     "skills-update: tag-pinned skills only, no review required",
 )
+# The release-pin lane. Its file names only the bot: the branch and the one path are
+# fixed here, so no config edit can widen what merges without a review.
+RELEASE_PIN_LANE_FILE = REPO_ROOT / ".github" / "release-pin-lane.json"
+RELEASE_PIN_LOCK = ".github/template-skills-lock.json"
+RELEASE_PIN_STATUS = (
+    "success",
+    "release-pin: template skills lock only, no review required",
+)
+_RELEASE_PIN_BRANCH = re.compile(r"release-pin-v[0-9]+\.[0-9]+\.[0-9]+")
 _SEMVER_TAG = re.compile(r"^v\d+\.\d+\.\d+$")  # same test as bump-pins.mjs
 _SKILL_ROOTS = (".agents/skills", ".claude/skills")
 _MAX_DESCRIPTION = 140  # GitHub rejects longer status descriptions
@@ -394,6 +410,96 @@ def skills_update_status(
     return None
 
 
+def load_release_pin_authors(path: Path) -> tuple[str, ...] | None:
+    """Read the release-pin lane file, failing closed on any problem.
+
+    Parameters
+    ----------
+    path : Path
+        The ``release-pin-lane.json`` file to read.
+
+    Returns
+    -------
+    tuple[str, ...] or None
+        The bot logins allowed to open and push the re-pin PR, or None (the lane is
+        off) when the file is missing (silently), isn't a JSON object, or has no
+        ``authors`` list of non-empty strings. Other keys are ignored.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        print(f"{path}: unreadable release-pin lane: {exc}", file=sys.stderr)
+        return None
+    authors = _string_tuple(data.get("authors")) if isinstance(data, dict) else None
+    if authors is None:
+        print(f"{path}: malformed release-pin lane", file=sys.stderr)
+    return authors
+
+
+@functools.cache
+def _cached_release_pin_authors(path: Path) -> tuple[str, ...] | None:
+    """Load the lane once per path per process, so a sweep reads it once."""
+    return load_release_pin_authors(path)
+
+
+def _is_release_pin_pull(
+    pull: Mapping[str, Any], authors: Sequence[str], repo: str
+) -> bool:
+    """Whether the bot opened the PR, from this repo's re-pin branch to the default."""
+    head, base = pull["head"], pull["base"]
+    return (
+        pull["user"]["login"] in authors
+        and _RELEASE_PIN_BRANCH.fullmatch(head["ref"]) is not None
+        and (head.get("repo") or {}).get("full_name") == repo
+        and base["ref"] == base["repo"]["default_branch"]
+    )
+
+
+def release_pin_status(
+    pull: Mapping[str, Any],
+    files: Sequence[Mapping[str, Any]],
+    authors: Sequence[str] | None,
+    repo: str,
+    pusher: str | None,
+) -> tuple[str, str] | None:
+    """Return a passing status for the release workflow's re-pin PR, else None.
+
+    Parameters
+    ----------
+    pull : Mapping[str, Any]
+        The PR as the REST API returns it.
+    files : Sequence[Mapping[str, Any]]
+        The PR's files: ``filename`` and ``status``.
+    authors : Sequence[str] or None
+        The lane's bot logins; None turns the lane off.
+    repo : str
+        Repository as ``owner/name``; a head from any other repo (a fork) is refused.
+    pusher : str or None
+        Login that pushed the PR's head (``head_pusher``); None or anyone not in
+        ``authors`` is refused.
+
+    Returns
+    -------
+    tuple[str, str] or None
+        ``RELEASE_PIN_STATUS``, or None when the PR isn't the re-pin PR, its head
+        wasn't pushed by the bot, or it does anything but modify the one lock file.
+    """
+    if (
+        authors is None
+        or not _is_release_pin_pull(pull, authors, repo)
+        or pusher not in authors
+        or int(pull["changed_files"]) != 1
+    ):
+        return None
+    if [(f["filename"], f["status"]) for f in files] == [
+        (RELEASE_PIN_LOCK, "modified")
+    ]:
+        return RELEASE_PIN_STATUS
+    return None
+
+
 def _clip(text: str) -> str:
     return text if len(text) <= _MAX_DESCRIPTION else text[: _MAX_DESCRIPTION - 1] + "…"
 
@@ -442,6 +548,47 @@ def _thread_hold(
     return None
 
 
+def _agent_gate_status(state: Mapping[str, Any]) -> tuple[str, str]:
+    """Gate a harness reviewer on its final round on the current head.
+
+    The coding agent's own subagents review the PR and record rounds as
+    ``local-review:v1`` marker comments. Only a counted final round on the head
+    passes; a moved head has none yet, so it fails naming the new head.
+
+    Parameters
+    ----------
+    state : Mapping[str, Any]
+        Local-adapter state from ``reviewer_state.collect_local_state``.
+
+    Returns
+    -------
+    tuple[str, str]
+        The commit-status state and its clipped description.
+    """
+    name, sha7 = state["reviewer_name"], state["head_sha"][:7]
+    local = state["local_review"]
+    final = local.get("head_final")
+    if final is None:
+        logins = local.get("unverified_authors") or []
+        if logins:
+            return "failure", _clip(
+                f"{name}: could not verify write access for {', '.join(logins)}; "
+                "see references/reviewers/harness.md"
+            )
+        return "failure", _clip(
+            f"{name}: no final round on {sha7}: "
+            "record one with local_review.py --record --final"
+        )
+    if final["open"] > 0:
+        return "failure", _clip(
+            f"{name}: {final['open']} finding(s) unanswered on {sha7}"
+        )
+    inline = "" if final.get("fresh_context", True) else " (inline)"
+    return "success", _clip(
+        f"{name}: final round on {sha7}, {final['findings']} finding(s) answered{inline}"
+    )
+
+
 def gate_status(
     state: Mapping[str, Any], *, threads_enforced: bool = False
 ) -> tuple[str, str]:
@@ -463,7 +610,10 @@ def gate_status(
         The commit-status state (``success``, ``pending`` or ``failure``) and its
         clipped description.
     """
-    if (state.get("local_review") or {}).get("configured"):
+    local = state.get("local_review") or {}
+    if local.get("kind") == "local":
+        return _agent_gate_status(state)
+    if local.get("configured"):
         return _local_gate_status(state, threads_enforced=threads_enforced)
     name, sha7 = state["reviewer_name"], state["head_sha"][:7]
     trigger = state["trigger_comment"]
@@ -708,6 +858,38 @@ def _docs_only(repo: str, pr: int, head_sha: str) -> tuple[str, str] | None:
     return docs_only_status(listed, int(pull["changed_files"]), allowlist)
 
 
+def _bot_pushed_files(
+    repo: str, pr: int, pull: Mapping[str, Any], authors: Sequence[str], lane: str
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Return (who pushed the PR's head, the PR's files) when a lane's bot pushed it.
+
+    None when anyone else did, when the activity log is unreadable (said on stderr,
+    naming ``lane``), or when it hasn't caught up with the push yet: that fails
+    closed until the periodic sweep re-reads it.
+    """
+    ref = quote(f"refs/heads/{pull['head']['ref']}", safe="/")
+    try:
+        activities = reviewer_state._gh_json(
+            ["api", f"repos/{repo}/activity?ref={ref}&per_page=1"]
+        )
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        print(
+            f"{repo}#{pr}: {lane} lane: activity unreadable, lane off: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    pusher = head_pusher(activities, str(pull["head"]["sha"]))
+    if pusher is None or pusher not in authors:
+        return None
+    listed = (
+        reviewer_state._gh_json(
+            ["api", "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100"]
+        )
+        or []
+    )
+    return pusher, listed
+
+
 def _skills_update(
     repo: str, pr: int, head_sha: str | None
 ) -> tuple[str, tuple[str, str] | None]:
@@ -731,27 +913,45 @@ def _skills_update(
         return head_sha, None
     if not _is_lane_pull(pull, lane, repo):
         return head, None  # skip the activity and files reads for every other PR
-    ref = quote(f"refs/heads/{lane.branch}", safe="/")
-    try:
-        activities = reviewer_state._gh_json(
-            ["api", f"repos/{repo}/activity?ref={ref}&per_page=1"]
-        )
-    except (subprocess.CalledProcessError, ValueError) as exc:
-        print(
-            f"{repo}#{pr}: skills-update lane: activity unreadable, lane off: {exc}",
-            file=sys.stderr,
-        )
+    pushed = _bot_pushed_files(repo, pr, pull, lane.authors, "skills-update")
+    if pushed is None:
         return head, None
-    pusher = head_pusher(activities, head)
-    if pusher not in lane.authors:
-        return head, None
-    listed = (
-        reviewer_state._gh_json(
-            ["api", "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100"]
-        )
-        or []
-    )
+    pusher, listed = pushed
     return head, skills_update_status(pull, listed, lane, folders, repo, pusher)
+
+
+def _release_pin(
+    repo: str, pr: int, head_sha: str | None
+) -> tuple[str, tuple[str, str] | None]:
+    """Return (head SHA, the release-pin pass or None) for ``pr``.
+
+    Reads nothing from the PR unless the repo has the lane file, and fails closed on
+    a moved head or an unproven push, as ``_skills_update`` does.
+    """
+    authors = _cached_release_pin_authors(RELEASE_PIN_LANE_FILE)
+    if authors is None:
+        return head_sha or "", None
+    pull = reviewer_state._gh_json(["api", f"repos/{repo}/pulls/{pr}"])
+    head = str(pull["head"]["sha"])
+    if head_sha is not None and head != head_sha:
+        return head_sha, None
+    if not _is_release_pin_pull(pull, authors, repo):
+        return head, None  # skip the activity and files reads for every other PR
+    pushed = _bot_pushed_files(repo, pr, pull, authors, "release-pin")
+    if pushed is None:
+        return head, None
+    pusher, listed = pushed
+    return head, release_pin_status(pull, listed, authors, repo, pusher)
+
+
+def _bot_lane(
+    repo: str, pr: int, head_sha: str | None
+) -> tuple[str, tuple[str, str] | None]:
+    """Return (head SHA, the pass from whichever bot lane ``pr`` is in, or None)."""
+    head, lane_pass = _skills_update(repo, pr, head_sha)
+    if lane_pass is None:
+        head, lane_pass = _release_pin(repo, pr, head_sha)
+    return head, lane_pass
 
 
 def _threads_enforced(repo: str, base: str | None = None) -> bool:
@@ -830,13 +1030,13 @@ def _want(
 ) -> tuple[str, tuple[str, str] | None]:
     """Return (head SHA, status to post) for ``pr``; no status when nothing gates it.
 
-    The skills-update lane (opt-in) passes first, on both halves. Otherwise a missing
+    The skills-update and release-pin lanes (opt-in) pass first, on both halves. Otherwise a missing
     owner's approval wins (it is the slower, human half); then a docs-only PR (opt-in)
     passes; otherwise the reviewer's gate decides, or the ownership half alone when
     there is no reviewer.
     """
     if adapter is None:
-        head, lane_pass = _skills_update(repo, pr, None)
+        head, lane_pass = _bot_lane(repo, pr, None)
         if lane_pass is not None:
             return head, lane_pass
         return _ownership(repo, pr, None)
@@ -855,7 +1055,7 @@ def _want(
     # The lanes need no review, but the reviewer's threads still hold them: a
     # reviewer that left threads anyway is answered before the PR merges.
     hold = _thread_hold(state, threads_enforced=enforced)
-    _, lane_pass = _skills_update(repo, pr, head_sha)
+    _, lane_pass = _bot_lane(repo, pr, head_sha)
     if lane_pass is not None:
         return head_sha, hold or lane_pass
     owners = ownership_gate_status(repo, pr, head_sha)
@@ -872,8 +1072,8 @@ def post_for_pr(
 ) -> None:
     """Compute the gate for ``pr`` and post it on the head it was computed for.
 
-    The opt-in skills-update lane (``skills_update_status``) passes the update PR
-    before the CODEOWNERS half is read. Otherwise the gate fails while a path
+    The opt-in bot lanes (``skills_update_status``, ``release_pin_status``) pass
+    their PRs before the CODEOWNERS half is read. Otherwise the gate fails while a path
     owner's approval is missing, whatever the reviewer's state; once none is missing
     a docs-only PR passes (``docs_only_status``, opt-in); any other PR gets the
     reviewer's gate (``gate_status``). With no reviewer (``adapter`` None) it is the

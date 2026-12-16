@@ -117,7 +117,8 @@ class NoActiveReviewer(Exception):
     """The config sets ``"active": null``: the repo has no PR reviewer.
 
     Deliberately not a ``ValueError``: callers report a bad config as a usage error,
-    while no reviewer is a supported setup (resolve-pr-concerns Step 1b).
+    while no reviewer is a supported setup (resolve-pr-concerns, "The configured
+    reviewer").
     """
 
 
@@ -220,10 +221,40 @@ def _notes_root(config_path: Path) -> Path:
 
 
 def _load_notes(path: Path, key: str, value: Any) -> str | None:
-    """Validate one adapter's ``notes`` as written: null, or a literal relative path.
+    """Validate one adapter's ``notes`` as written (``_load_repo_path``)."""
+    return _load_repo_path(path, key, "notes", value, "a notes file")
+
+
+def _load_repo_path(
+    path: Path, key: str, field: str, value: Any, what: str
+) -> str | None:
+    """Validate a file field as written: null, or a literal repo-relative path.
 
     No ``~``, environment variables, absolute path, ``..`` or stray whitespace. Every
-    loader applies this; whether the file exists is ``_check_notes_file``'s job.
+    loader applies this; whether the file exists is ``_check_repo_file``'s job.
+
+    Parameters
+    ----------
+    path : Path
+        The config file, for the message.
+    key : str
+        The reviewer key.
+    field : str
+        The field the value is for (``notes``, ``fallback_prompt``).
+    value : Any
+        The value as written.
+    what : str
+        What the file is, for the message.
+
+    Returns
+    -------
+    str or None
+        The value, or ``None`` for null.
+
+    Raises
+    ------
+    ValueError
+        If the value is not null or a literal repo-relative path.
     """
     if value is None:
         return None
@@ -246,28 +277,56 @@ def _load_notes(path: Path, key: str, value: Any) -> str | None:
         )
     if problem:
         raise ValueError(
-            f"{path}: reviewers.{key}.notes {problem}. Point it at a notes file "
+            f"{path}: reviewers.{key}.{field} {problem}. Point it at {what} "
             "inside the repo, or set it to null."
         )
     return value
 
 
 def _check_notes_file(path: Path, key: str, notes: str) -> str:
-    """Resolve ``notes`` (symlinks included) and require a file inside the repo.
+    """Resolve ``notes`` to a file inside the repo (``_check_repo_file``)."""
+    return str(_check_repo_file(path, key, "notes", notes, "a notes file"))
 
-    Only the agent-facing path calls this: the agent opens the returned absolute
-    path. The merge gate never reads notes, so a renamed file mustn't block PRs.
+
+def _check_repo_file(path: Path, key: str, field: str, value: str, what: str) -> Path:
+    """Resolve a file field (symlinks included) and require a file inside the repo.
+
+    Only the agent-facing paths call this: the agent opens the returned absolute
+    path. The merge gate never reads these files, so a renamed one mustn't block PRs.
+
+    Parameters
+    ----------
+    path : Path
+        The config file: its ``.github`` parent is the repo root.
+    key : str
+        The reviewer key.
+    field : str
+        The field the value is for.
+    value : str
+        The repo-relative path.
+    what : str
+        What the file is, for the message.
+
+    Returns
+    -------
+    Path
+        The resolved absolute file.
+
+    Raises
+    ------
+    ValueError
+        If it resolves outside the repo or names no file.
     """
     root = _notes_root(path)
-    target = (root / notes).resolve()
+    target = (root / value).resolve()
     if not target.is_relative_to(root):
         problem = "resolves outside the repo (check for a symlink)"
     elif not target.is_file():
-        problem = f"names no file in the repo ({root / notes})"
+        problem = f"names no file in the repo ({root / value})"
     else:
-        return str(target)
+        return target
     raise ValueError(
-        f"{path}: reviewers.{key}.notes {problem}. Point it at a notes file inside "
+        f"{path}: reviewers.{key}.{field} {problem}. Point it at {what} inside "
         "the repo, or set it to null."
     )
 
@@ -571,6 +630,14 @@ def _load_completion_signals(
     return CompletionSignals(check, review)
 
 
+class ReviewSkill(NamedTuple):
+    """The review skill a local adapter's rounds use when the harness has it."""
+
+    name: str
+    #: Where to install it from: shown to the user when it isn't installed.
+    install_url: str | None
+
+
 class ReviewerAdapter(NamedTuple):
     """One reviewer's entry from ``.github/pr-reviewer.json``, validated + compiled."""
 
@@ -621,6 +688,14 @@ class ReviewerAdapter(NamedTuple):
     notes_file: str | None = None
     # Which GitHub records besides the reply comment show a review finished.
     completion_signals: CompletionSignals = NO_SIGNALS
+    # ``"pr"``: a bot that reviews the PR on GitHub. ``"local"``: a reviewer run
+    # in-session by the coding agent itself, so every bot field is empty.
+    kind: str = "pr"
+    # A local adapter's review engine: the skill a round uses (``None``: always the
+    # prompt), and a repo-relative file replacing the bundled fallback prompt
+    # (``None``: the one in ``references/reviewers/harness.md``).
+    review_skill: ReviewSkill | None = None
+    fallback_prompt: str | None = None
 
 
 class RoundCaps(NamedTuple):
@@ -741,6 +816,166 @@ def _pattern_list(
     return compiled
 
 
+# The only keys a ``kind: "local"`` adapter may carry; the bot keys are rejected.
+LOCAL_ADAPTER_KEYS = frozenset(
+    {"kind", "display_name", "notes", "review_skill", "fallback_prompt"}
+)
+#: The per-developer overlay, beside the committed config (``harness_review.py``).
+LOCAL_CONFIG_NAME = "pr-reviewer.local.json"
+#: What a fallback prompt must leave for the round to fill in.
+PROMPT_PLACEHOLDERS = ("{range}", "{issue}")
+_HTTPS_RE = re.compile(r"https://\S+")
+#: A skill or CLI name, as a round record's ``engine`` may carry it: it goes into an
+#: HTML comment and a code span, so nothing that could close either.
+ENGINE_NAME = r"[\w.:/@+-]+"
+
+
+def _load_review_skill(path: Path, key: str, value: Any) -> ReviewSkill | None:
+    """Validate a local adapter's ``review_skill``: null, or a name and install URL.
+
+    Parameters
+    ----------
+    path : Path
+        The config file, for the message.
+    key : str
+        The reviewer key.
+    value : Any
+        The value as written.
+
+    Returns
+    -------
+    ReviewSkill or None
+        The skill, or ``None`` for null.
+
+    Raises
+    ------
+    ValueError
+        If it is not null or ``{"name", "install_url"}`` with valid values.
+    """
+    if value is None:
+        return None
+    if isinstance(value, dict) and set(value) == {"name", "install_url"}:
+        name, url = value["name"], value["install_url"]
+        if (
+            isinstance(name, str)
+            and re.fullmatch(ENGINE_NAME, name)
+            and (url is None or (isinstance(url, str) and _HTTPS_RE.fullmatch(url)))
+        ):
+            return ReviewSkill(name, url)
+    raise ValueError(
+        f"{path}: reviewers.{key}.review_skill must be null or "
+        '{"name": "<skill>", "install_url": "https://..." or null}, with a name made '
+        "of letters, digits and . : / @ + - _ only."
+    )
+
+
+def fallback_prompt_path(config_path: Path, adapter: ReviewerAdapter) -> Path | None:
+    """Return the repo's own fallback prompt file, or ``None`` for the bundled one.
+
+    Parameters
+    ----------
+    config_path : Path
+        The config the adapter was loaded from.
+    adapter : ReviewerAdapter
+        The local adapter.
+
+    Returns
+    -------
+    Path or None
+        The resolved file.
+
+    Raises
+    ------
+    ValueError
+        If the file is missing, outside the repo, or lacks a placeholder.
+    """
+    if adapter.fallback_prompt is None:
+        return None
+    found = _check_repo_file(
+        config_path,
+        adapter.key,
+        "fallback_prompt",
+        adapter.fallback_prompt,
+        "a prompt file",
+    )
+    text = found.read_text()
+    missing = [p for p in PROMPT_PLACEHOLDERS if p not in text]
+    if missing:
+        raise ValueError(
+            f"{config_path}: reviewers.{adapter.key}.fallback_prompt: "
+            f"{adapter.fallback_prompt} has no {' or '.join(missing)} placeholder, "
+            "so the reviewer wouldn't know what to review."
+        )
+    return found
+
+
+# Matches nothing: the placeholder for the bot-only patterns a local adapter lacks.
+_NEVER = re.compile(r"(?!x)x")
+
+
+def _load_local_adapter(
+    path: Path, key: str, raw: Mapping[str, Any], *, check_notes: bool = False
+) -> ReviewerAdapter:
+    """Build the adapter for a ``kind: "local"`` entry, rejecting any bot key."""
+    if "cli" in raw:
+        raise ValueError(
+            f"{path}: reviewers.{key}.cli is per-developer (a teammate may not have "
+            f"that CLI): move it to .github/{LOCAL_CONFIG_NAME}, uncommitted."
+        )
+    extra = sorted(set(raw) - LOCAL_ADAPTER_KEYS)
+    if extra:
+        raise ValueError(
+            f"{path}: reviewers.{key} is a local adapter, which takes only "
+            f"{sorted(LOCAL_ADAPTER_KEYS)}; remove {extra}."
+        )
+    display_name = raw.get("display_name")
+    if not isinstance(display_name, str) or not display_name:
+        raise ValueError(
+            f"{path}: reviewers.{key}.display_name must be a non-empty string."
+        )
+    notes = _load_notes(path, key, raw.get("notes"))
+    return ReviewerAdapter(
+        key=key,
+        display_name=display_name,
+        check_name="",
+        trigger_comment="",
+        bot_logins=frozenset(),
+        summary_marker=None,
+        clean_pattern=_NEVER,
+        findings_pattern=_NEVER,
+        reviewed_sha_patterns=(),
+        self_resolves_threads=False,
+        summary_in_issue_comments=False,
+        final_review_comment=None,
+        command_reply_marker=None,
+        final_review_done_pattern=None,
+        final_review_failed_pattern=None,
+        final_review_partial_pattern=None,
+        incremental_review_done_pattern=None,
+        incremental_review_no_changes_pattern=None,
+        incremental_review_failed_pattern=None,
+        incremental_review_partial_pattern=None,
+        unthreaded_finding_patterns=(),
+        rate_limited_pattern=None,
+        rate_limit_wait_pattern=None,
+        rate_limit_default_wait_minutes=None,
+        rate_limit_notice_marker=None,
+        local_preflight=None,
+        local_review=None,
+        notes=notes,
+        notes_file=(
+            _check_notes_file(path, key, notes)
+            if check_notes and notes is not None
+            else None
+        ),
+        kind="local",
+        review_skill=_load_review_skill(path, key, raw.get("review_skill")),
+        fallback_prompt=_load_repo_path(
+            path, key, "fallback_prompt", raw.get("fallback_prompt"), "a prompt file"
+        ),
+    )
+
+
 def load_reviewer(
     config_path: Path | None = None,
     key: str | None = None,
@@ -792,6 +1027,14 @@ def load_reviewer(
     raw = reviewers[chosen]
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: reviewers.{chosen} must be an object.")
+    kind = raw.get("kind", "pr")
+    if kind == "local":
+        return _load_local_adapter(path, chosen, raw, check_notes=check_notes)
+    if kind != "pr":
+        raise ValueError(
+            f'{path}: reviewers.{chosen}.kind must be "pr" or "local", '
+            f"not {kind!r}."
+        )
 
     for field in _REQUIRED_STRINGS:
         if not isinstance(raw.get(field), str) or not raw[field]:
@@ -1942,7 +2185,11 @@ def local_review_state(
         return {"configured": False}
     ordered = sorted(comments, key=_created)
     first_final = _first_final_at(ordered, adapter)
-    records = local_review_records(ordered)
+    # Another reviewer's rounds (a harness round before a switch of "active") use
+    # the same marker; they are neither this reviewer's review nor its budget.
+    records = [
+        r for r in local_review_records(ordered) if r.get("reviewer") == adapter.key
+    ]
     before = sum(1 for r in records if first_final is None or r["at"] < first_final)
     after = len(records) - before
     phase = "after_final" if first_final is not None else "before_final"
@@ -1964,6 +2211,324 @@ def local_review_state(
         "allowed": current["used"] < current["cap"],
         "reviewed_head": bool(on_head),
         "head_findings": on_head[-1].get("findings") if on_head else None,
+    }
+
+
+#: The labels a harness reviewer's finding may carry (the ones #103 uses).
+SEVERITIES = ("blocking", "should-fix", "question", "nit", "follow-up")
+_WONT_FIX_RE = re.compile(r"^won't fix:\s*\S")
+_FOLLOW_UP_RE = re.compile(r"^follow-up:\s*#\d+\b")
+#: Answers whether a marker's author may count: ``writer``, ``not_writer``, or
+#: ``unverified`` (the lookup failed, so the marker fails closed).
+WriterCheck = Callable[[str], str]
+
+
+def ACCEPT_ALL(login: str) -> str:
+    """Return ``"writer"`` for everyone: the no-filter ``WriterCheck``.
+
+    Test-only: never valid in production, where it would let any commenter's marker
+    count. Production code uses ``make_writer_check`` (a real write-access lookup),
+    or ``REJECT_ALL`` when no check was supplied.
+    """
+    return "writer"
+
+
+def REJECT_ALL(login: str) -> str:
+    """Return ``"unverified"`` for everyone: the fail-closed ``WriterCheck``.
+
+    The default wherever a real check was not supplied, so a marker never counts
+    by accident.
+    """
+    return "unverified"
+
+
+def make_writer_check(
+    repo: str, gh: Callable[[Sequence[str]], Any] | None = None
+) -> WriterCheck:
+    """Return a ``WriterCheck`` backed by GitHub's collaborator-permission API.
+
+    Only the legacy ``permission`` field decides: ``admin`` and ``write`` (which
+    GitHub also reports for the ``maintain`` role) are writers; ``triage`` reads as
+    ``read``. Any ``gh`` failure (a 404 included) or a malformed response is
+    ``"unverified"`` (fail closed); a 200 whose ``permission`` is not admin/write is
+    ``"not_writer"``. Answers are cached per login for the life of the returned function.
+
+    Parameters
+    ----------
+    repo : str
+        ``owner/name``.
+    gh : Callable[[Sequence[str]], Any] or None, default None
+        Runs ``gh`` and returns parsed JSON (the module's ``_gh_json`` when None).
+
+    Returns
+    -------
+    WriterCheck
+        Maps a login to ``"writer"``, ``"not_writer"`` or ``"unverified"``.
+    """
+    run = gh or _gh_json
+    cache: dict[str, str] = {}
+
+    def check(login: str) -> str:
+        if login not in cache:
+            cache[login] = _lookup_writer(run, repo, login)
+        return cache[login]
+
+    return check
+
+
+def _lookup_writer(gh: Callable[[Sequence[str]], Any], repo: str, login: str) -> str:
+    """Return one login's verdict from the permission endpoint, failing closed."""
+    try:
+        permission = gh(["api", f"repos/{repo}/collaborators/{login}/permission"])[
+            "permission"
+        ]
+    except subprocess.CalledProcessError:
+        return "unverified"
+    except (json.JSONDecodeError, OSError):
+        # Output that isn't JSON, or no runnable gh: a failed lookup, not a refusal.
+        return "unverified"
+    except (KeyError, TypeError):
+        return "unverified"
+    return "writer" if permission in ("admin", "write") else "not_writer"
+
+
+def disposition_kind(text: str) -> str:
+    """Classify a finding's disposition.
+
+    Parameters
+    ----------
+    text : str
+        ``fix``, ``won't fix: <reason>`` or ``follow-up: #<issue>``.
+
+    Returns
+    -------
+    str
+        ``"fix"``, ``"wont_fix"`` or ``"follow_up"``.
+
+    Raises
+    ------
+    ValueError
+        For anything else, including a ``won't fix:`` with no reason or a
+        ``follow-up:`` that names no issue number.
+    """
+    if text == "fix":
+        return "fix"
+    if _WONT_FIX_RE.match(text):
+        return "wont_fix"
+    if _FOLLOW_UP_RE.match(text):
+        return "follow_up"
+    raise ValueError(
+        f"disposition {text!r} must be `fix`, `won't fix: <reason>` or "
+        "`follow-up: #<issue>`"
+    )
+
+
+def validate_findings(raw: Any, *, dispositions: bool = True) -> list[dict[str, Any]]:
+    """Validate a recorded round's findings (the fixed finding format).
+
+    Parameters
+    ----------
+    raw : Any
+        The parsed findings JSON: a list of objects.
+    dispositions : bool
+        ``False`` for a reviewer's own output, before the agent has dispositioned it.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        The findings, each with exactly ``LOCAL_FINDING_FIELDS``, plus
+        ``disposition`` unless ``dispositions`` is false.
+
+    Raises
+    ------
+    TypeError
+        If ``raw`` is not a list or an item is not an object.
+    ValueError
+        Naming the item index and field that is wrong.
+    """
+    if not isinstance(raw, list):
+        raise TypeError("findings must be a JSON array")
+    fields = (*LOCAL_FINDING_FIELDS, *(("disposition",) if dispositions else ()))
+    findings = []
+    for index, item in enumerate(raw):
+        where = f"finding {index}"
+        if not isinstance(item, dict):
+            raise TypeError(f"{where} must be an object")
+        if set(item) != set(fields):
+            raise ValueError(
+                f"{where} must have exactly the fields {list(fields)}, got "
+                f"{sorted(item)}"
+            )
+        for field in ("path", "title", "body", *fields[len(LOCAL_FINDING_FIELDS) :]):
+            if not isinstance(item[field], str) or not item[field].strip():
+                raise ValueError(f"{where}.{field} must be a non-empty string")
+            if field != "body" and ("\n" in item[field] or "\r" in item[field]):
+                raise ValueError(f"{where}.{field} must be a single line")
+        if item["severity"] not in SEVERITIES:
+            raise ValueError(f"{where}.severity must be one of {list(SEVERITIES)}")
+        line = item["line"]
+        if line is not None and (
+            not isinstance(line, int) or isinstance(line, bool) or line < 1
+        ):
+            raise ValueError(f"{where}.line must be an integer >= 1 or null")
+        if dispositions:
+            try:
+                disposition_kind(item["disposition"])
+            except ValueError as exc:
+                raise ValueError(f"{where}.disposition: {exc}") from exc
+        findings.append({field: item[field] for field in fields})
+    return findings
+
+
+def _well_formed_round(record: Mapping[str, Any]) -> bool:
+    """Whether a record's ``final``, ``findings`` and ``open`` can be trusted.
+
+    A malformed record is not a round (the gate then fails closed with "no final
+    round"): ``final`` must be a bool, ``findings`` and ``open`` non-negative ints
+    (a bool is not one), and ``open`` can't exceed ``findings``.
+    """
+    counts = [record.get("findings"), record.get("open")]
+    return (
+        isinstance(record.get("final"), bool)
+        and all(type(n) is int and n >= 0 for n in counts)
+        and counts[1] <= counts[0]
+    )
+
+
+def agent_round_records(
+    comments: Iterable[Mapping[str, Any]],
+    adapter: ReviewerAdapter,
+    writer_check: WriterCheck,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return the rounds an agent recorded that count, and who couldn't be verified.
+
+    A record counts when its marker parses, names this adapter, is well formed
+    (``_well_formed_round``), and its comment's author is a writer per ``writer_check`` (looked up once per login).
+
+    Parameters
+    ----------
+    comments : Iterable[Mapping[str, Any]]
+        PR issue comments.
+    adapter : ReviewerAdapter
+        The local adapter.
+    writer_check : WriterCheck
+        Whether a login may record rounds.
+
+    Returns
+    -------
+    tuple[list[dict[str, Any]], list[str]]
+        Counted records oldest first (each with ``at`` and ``author``), and the
+        sorted logins whose lookup came back ``"unverified"``.
+    """
+    verdicts: dict[str, str] = {}
+    counted, unverified = [], set()
+    for comment in sorted(comments, key=_created):
+        match = _LOCAL_RECORD_RE.search(comment.get("body") or "")
+        if not match:
+            continue
+        try:
+            record = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        if not (
+            isinstance(record, dict)
+            and isinstance(record.get("head"), str)
+            and record.get("reviewer") == adapter.key
+            and _well_formed_round(record)
+        ):
+            continue
+        login = str((comment.get("user") or {}).get("login") or "")
+        if login not in verdicts:
+            verdicts[login] = writer_check(login)
+        if verdicts[login] == "writer":
+            counted.append(dict(record, at=_created(comment), author=login))
+        elif verdicts[login] == "unverified":
+            unverified.add(login)
+    return counted, sorted(unverified)
+
+
+def agent_review_state(
+    comments: Iterable[Mapping[str, Any]],
+    adapter: ReviewerAdapter,
+    caps: RoundCaps,
+    head_sha: str,
+    *,
+    reviews: Iterable[Mapping[str, Any]],
+    writer_check: WriterCheck,
+) -> dict[str, Any]:
+    """Budget a local adapter's agent-run rounds from their counted records.
+
+    The phase is ``after_final`` once a counted final round exists. Only
+    incremental rounds are counted against the caps, before and after that first
+    final round; a final round is never refused (the gate is head-bound, so a cap
+    could strand a PR whose head moved). Each human ``CHANGES_REQUESTED`` review
+    after the first final round adds ``local_per_change_request`` incremental
+    rounds to the after-final cap.
+
+    Parameters
+    ----------
+    comments : Iterable[Mapping[str, Any]]
+        PR issue comments.
+    adapter : ReviewerAdapter
+        The local adapter.
+    caps : RoundCaps
+        Round caps.
+    head_sha : str
+        The PR's current head.
+    reviews : Iterable[Mapping[str, Any]]
+        PR reviews as returned by the GitHub REST API.
+    writer_check : WriterCheck
+        Whether a marker's author may count (required).
+
+    Returns
+    -------
+    dict[str, Any]
+        ``configured``, ``kind``, ``phase``, ``before_final`` ``{used, cap}``,
+        ``after_final`` ``{used, cap, from_change_requests}``, ``allowed`` (an
+        incremental round may run), ``reviewed_head`` (an incremental round is on
+        the head), ``head_final`` (``{round, findings, open, fresh_context, engine}`` of
+        the newest counted final round on the head, else ``None``),
+        ``final_rounds`` (how many counted final rounds exist) and
+        ``unverified_authors``.
+    """
+    records, unverified = agent_round_records(comments, adapter, writer_check)
+    finals = [r for r in records if r.get("final") is True]
+    first_final = finals[0]["at"] if finals else None
+    incremental = [r for r in records if r.get("final") is not True]
+    before = sum(1 for r in incremental if first_final is None or r["at"] < first_final)
+    phase = "after_final" if first_final is not None else "before_final"
+    requests = change_requests_after(reviews, first_final, adapter)
+    budget = {
+        "before_final": {"used": before, "cap": caps.local_before_final},
+        "after_final": {
+            "used": len(incremental) - before,
+            "cap": caps.local_after_final + requests * caps.local_per_change_request,
+            "from_change_requests": requests,
+        },
+    }
+    current = budget[phase]
+    head_finals = [r for r in finals if r["head"] == head_sha]
+    newest = head_finals[-1] if head_finals else None
+    return {
+        "configured": True,
+        "kind": "local",
+        "phase": phase,
+        **budget,
+        "allowed": current["used"] < current["cap"],
+        "reviewed_head": any(r["head"] == head_sha for r in incremental),
+        "head_final": (
+            {
+                "round": newest.get("round"),
+                "findings": newest.get("findings"),
+                "open": newest.get("open"),
+                "fresh_context": newest.get("fresh_context"),
+                "engine": newest.get("engine"),
+            }
+            if newest
+            else None
+        ),
+        "final_rounds": len(finals),
+        "unverified_authors": unverified,
     }
 
 
@@ -3421,6 +3986,95 @@ def _graphql_pages(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
+def collect_local_state(
+    repo: str,
+    pr: int,
+    adapter: ReviewerAdapter,
+    caps: RoundCaps = DEFAULT_ROUND_CAPS,
+    *,
+    gh: Callable[[Sequence[str]], Any] = _gh_json,
+    writer_check: WriterCheck,
+) -> dict[str, Any]:
+    """Return the reviewer state for a local adapter without any GraphQL.
+
+    The verdict comes from the newest counted final round on the PR's head
+    (``agent_review_state``'s ``head_final``): ``pass`` when it left nothing open,
+    ``findings`` when it left some, ``none`` without one. A local adapter has no
+    threads, triggers or rate limit, so those keys hold their empty values.
+
+    Parameters
+    ----------
+    repo : str
+        Repository as ``owner/name``.
+    pr : int
+        Pull request number.
+    adapter : ReviewerAdapter
+        The local adapter.
+    caps : RoundCaps
+        Round caps for the local rounds.
+    gh : Callable[[Sequence[str]], Any]
+        Runs ``gh`` and returns its parsed JSON.
+    writer_check : WriterCheck
+        Whether a marker's author may count (required).
+
+    Returns
+    -------
+    dict[str, Any]
+        The reviewer state, in the shape ``collect_state`` returns.
+    """
+    pull = gh(
+        [
+            "pr",
+            "view",
+            str(pr),
+            "--repo",
+            repo,
+            "--json",
+            "headRefOid,baseRefName,mergeStateStatus",
+        ]
+    )
+    comments = gh(["api", f"repos/{repo}/issues/{pr}/comments", "--paginate"]) or []
+    reviews = gh(["api", f"repos/{repo}/pulls/{pr}/reviews", "--paginate"]) or []
+    head_sha = pull["headRefOid"]
+    local = agent_review_state(
+        comments, adapter, caps, head_sha, reviews=reviews, writer_check=writer_check
+    )
+    head_final = local["head_final"]
+    if head_final is None:
+        verdict = "none"
+    else:
+        verdict = "findings" if head_final["open"] > 0 else "pass"
+    return {
+        "head_sha": head_sha,
+        "merge_state_status": pull["mergeStateStatus"],
+        "base_ref": pull.get("baseRefName"),
+        "reviewer": adapter.key,
+        "reviewer_name": adapter.display_name,
+        "check_name": "",
+        "notes": adapter.notes_file,
+        "trigger_comment": "",
+        "verdict": verdict,
+        "open_findings": [],
+        "unthreaded_findings": [],
+        "unindexed_threads": 0,
+        "unresolved_thread_total": 0,
+        "needs_trigger": False,
+        "review_running": False,
+        "final_review_comment": None,
+        "final_review_outcome": "not_requested" if head_final is None else "finished",
+        "needs_final_review": head_final is None,
+        "rate_limit": {
+            "refused": False,
+            "request": None,
+            "replied_at": None,
+            "retry_after": None,
+            "wait_source": None,
+        },
+        "local_review": local,
+        "round_budget": None,
+    }
+
+
 def collect_state(
     repo: str,
     pr: int,
@@ -3446,6 +4100,16 @@ def collect_state(
     dict[str, Any]
         The reviewer state agents and ``review_gate.py`` act on.
     """
+    if adapter.kind == "local":
+        # Passed at call time so the module's ``_gh_json`` is what runs.
+        return collect_local_state(
+            repo,
+            pr,
+            adapter,
+            caps,
+            gh=_gh_json,
+            writer_check=make_writer_check(repo, gh=_gh_json),
+        )
     owner, name = repo.split("/", 1)
     graph = _gh_json(
         [

@@ -67,8 +67,12 @@ system tools on the user's machine itself.
    same_patch`), and `review-gate` counts it. Trigger the reviewer only on a layer
    that reports `needs_trigger: true` — one whose own diff changed, e.g. a conflict
    resolution that edited a line (a reviewer that reviews locally never needs a
-   trigger: run a local round on that layer instead). Final full reviews already
-   done still count: they aren't tied to the head.
+   trigger: run a local round on that layer instead). For an app reviewer, final
+   full reviews already done still count: they aren't tied to the head. **The
+   harness reviewer (a `"kind": "local"` adapter) gets no carry**: `review-gate`
+   counts only a final round recorded on the layer's current head, so every layer
+   whose head moved, unchanged diff or not, needs a new final round
+   (`local_review.py --record --final`) on its new head.
 5. **Reply with the SHA as pushed.** A later rebase rewrites it; that's accepted,
    don't re-edit old replies.
 
@@ -81,12 +85,14 @@ once, at the end, never mid-review (next paragraph). To catch up, run
 `gh stack sync` (or `gh stack rebase`, resolve, `gh stack rebase --continue`), then
 `gh stack push`. A sync can move every layer, so
 compare the layers' heads before and after (`git rev-parse <branch>` and the remote),
-re-read CI on each layer whose head changed, and trigger only where `needs_trigger`
-is true.
+re-read CI on each layer whose head changed, and trigger an app reviewer only where
+`needs_trigger` is true. With the harness reviewer, record a new final round on every
+layer whose head changed (`needs_trigger` is always false for it).
 
 **Don't catch up with the trunk mid-review** unless GitHub reports a conflict. A
 sync rebases every layer onto the newest trunk and force-pushes them all, and any
-layer whose own diff changes loses its verdict. With a merge queue the queue tests
+layer whose own diff changes loses its verdict (with the harness reviewer, every
+layer whose head moves needs a new final round). With a merge queue the queue tests
 the combined state anyway; without one, catch up once, at the end, when the rules
 require it.
 
@@ -135,7 +141,8 @@ stack.
   thread), the layer above it must be **retargeted to the new base and rebased onto
   it before it lands**; a stack-aware merge does this, and `gh stack sync` afterwards
   updates the local branches. A retarget leaves no record of the old base, so that
-  layer's verdict can't carry: it needs one more incremental review.
+  layer's verdict can't carry: it needs one more incremental review (with the harness
+  reviewer, a new final round on its new head).
 - **After any partial landing, check the next PR's base.** If it still names the
   merged branch (a merge that bypassed the stack-aware flow), see gotcha 9.
 - **Land promptly.** Every hour a green stack waits, `main` moves, and each real

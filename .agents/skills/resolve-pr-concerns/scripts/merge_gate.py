@@ -16,7 +16,9 @@ Blockers, all gathered in one call:
 - **Reviewer** (``reviewer_state``, the reviewer named in
   ``.github/pr-reviewer.json``): a verdict on the head, the final full review, and
   no open reviewer finding. A reviewer with a local review needs no verdict on a
-  head moved after its final full review. With ``"active": null`` (or no config at
+  head moved after its final full review. A local (harness) adapter has no trigger
+  comment: the half is green when a writer's final round on the head has every
+  finding answered. With ``"active": null`` (or no config at
   all) this half is skipped.
 - **Humans** (``human_review``): a standing request for changes blocks until that
   reviewer's own new review clears it. Unresolved review threads block only while
@@ -389,9 +391,29 @@ def _reviewer_blockers(
     final_outcome: str,
     final_comment: str | None,
     local_review: bool,
+    agent_review: bool = False,
+    agent_final: Mapping[str, Any] | None = None,
 ) -> list[str]:
-    """Return the configured reviewer's blockers."""
+    """Return the configured reviewer's blockers.
+
+    A harness reviewer (``agent_review``) is gated on the final round recorded on
+    the head, not on a verdict, trigger or final-review comment. A round by an
+    author whose write access could not be verified does not count, so it shows as
+    "no final round" here (no third blocker for it).
+    """
     blockers: list[str] = []
+    if agent_review:
+        if agent_final is None:
+            blockers.append(
+                f"{name} has no final round on the current head \u2014 record one "
+                "with local_review.py --record --final"
+            )
+        elif agent_final["open"] > 0:
+            blockers.append(
+                f"{agent_final['open']} {name} finding(s) unanswered on the "
+                "current head"
+            )
+        return blockers
     if verdict == "none" and local_review:
         pass  # gated on the final full review and open findings below
     elif verdict == "none":
@@ -488,6 +510,8 @@ def evaluate_gate(
     verdict_carried_from: str | None = None,
     changes_requested_by: Sequence[str] = (),
     acceptance_audit_clean: bool | None = None,
+    agent_review: bool = False,
+    agent_final: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the merge-readiness report for one PR: every blocker, not the first.
 
@@ -540,6 +564,12 @@ def evaluate_gate(
         clears it.
     acceptance_audit_clean : bool | None
         ``False`` adds a blocker; ``True`` or ``None`` (not asserted) adds none.
+    agent_review : bool
+        The reviewer is a harness (``kind: "local"``) one: gated on its final round
+        on the head instead of a verdict, trigger or final-review comment.
+    agent_final : Mapping[str, Any] | None
+        The counted final round on the head (``open`` unanswered findings), or
+        ``None`` when there is none; read only with ``agent_review``.
 
     Returns
     -------
@@ -602,6 +632,8 @@ def evaluate_gate(
             final_outcome=final_review_outcome,
             final_comment=final_review_comment,
             local_review=local_review,
+            agent_review=agent_review,
+            agent_final=agent_final,
         )
     if unthreaded_findings:
         notes.append(
@@ -864,7 +896,16 @@ def collect_and_evaluate(
         )
     rules = branch_rules(repo, pull["baseRefName"])
     reviewer: dict[str, Any] = {}
-    if adapter is not None and caps is not None:
+    if adapter is not None and caps is not None and adapter.kind == "local":
+        state = reviewer_state.collect_state(repo, pr, adapter, caps)
+        reviewer = {
+            "reviewer_verdict": state["verdict"],
+            "reviewer_name": adapter.display_name,
+            "reviewer_key": adapter.key,
+            "agent_review": True,
+            "agent_final": state["local_review"]["head_final"],
+        }
+    elif adapter is not None and caps is not None:
         state = reviewer_state.collect_state(repo, pr, adapter, caps)
         reviewer = {
             "reviewer_verdict": state["verdict"],

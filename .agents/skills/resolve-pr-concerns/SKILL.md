@@ -9,7 +9,7 @@ description: Use whenever there is an open PR on the current branch and the user
 
 ## Overview
 
-Reactive, project-aware orchestrator that closes the loop on an open PR before it's merged. Enumerates everything pending — automated reviewer findings, inline human reviewer comments, dependabot or other dependency-bump PRs against the base branch, failing CI checks — classifies each item, drives it to resolution (with the user's input where needed), and ensures the latest commit gets a fresh automated review once the work is done — relying on the configured reviewer's auto-on-push where that's enabled (detected in Step 1a), or an explicit trigger comment otherwise, so the redundant comment is skipped when the push already triggers a review. With a reviewer that declares a local review, the final full review is the PR's only automated request, and later checks run locally instead ("Local review rounds").
+Reactive, project-aware orchestrator that closes the loop on an open PR before it's merged. Enumerates everything pending — automated reviewer findings, inline human reviewer comments, dependabot or other dependency-bump PRs against the base branch, failing CI checks — classifies each item, drives it to resolution (with the user's input where needed), and ensures the latest commit gets a fresh automated review once the work is done — relying on the configured reviewer's auto-on-push where that's enabled (detected in Step 1a), or an explicit trigger comment otherwise, so the redundant comment is skipped when the push already triggers a review. With a reviewer that declares a local review, the final full review is the PR's only automated request, and later checks run locally instead ("Local review rounds"). With the harness reviewer (the template's default), there is no PR request at all: the agent reviews the PR with its own subagents and records each round on the PR ("Harness review rounds").
 
 This skill exists because PRs accumulate signal from multiple sources (bots, humans, dependency systems) and shipping requires noticing and addressing all of them — silently merging while a reviewer finding sits unread is a failure mode worth a workflow guard.
 
@@ -18,7 +18,7 @@ This skill exists because PRs accumulate signal from multiple sources (bots, hum
 - Per-fix discipline → `superpowers:test-driven-development` (RED → Verify-RED → GREEN → Verify-GREEN; iron law)
 - Non-obvious root causes (CI failure that isn't lint/test, reviewer finding that's symptom not cause) → `superpowers:systematic-debugging` before patching
 - Independent fixes in parallel (gated, capped at 4) → `superpowers:dispatching-parallel-agents` + `superpowers:using-git-worktrees` (`references/parallel-fixes.md`)
-- Optional pre-pass when no bots are configured → `superpowers:requesting-code-review` to dispatch a fresh reviewer subagent against the PR's SHA range
+- The harness reviewer's rounds → a reviewer subagent with fresh context, using the review skill the config names (its `review_skill`) or the bundled prompt, or this developer's other-vendor CLI, all in `references/reviewers/harness.md` ("Harness review rounds")
 - Status-summary fresh-evidence backstop → `superpowers:verification-before-completion`
 
 **Project-knowledge core (what this skill owns and is unique for):**
@@ -27,7 +27,7 @@ This skill exists because PRs accumulate signal from multiple sources (bots, hum
 - CI-failure triage: OIDC App-token / `pull_request_target` workflow trap, fork-secrets unavailability, flaky external API treatment, a conflicting PR that runs no CI at all, and a test that hit the per-test timeout
 - For a PR-round reviewer, reviewer re-trigger (trigger comment, when the mode needs one) as the mandatory closing step, then one final full review (the adapter's `final_review_comment`, Step 5a). A reviewer that declares a **local review** (`local_review` in the adapter) runs its fix rounds on the developer's machine instead, and the PR's one review request is the final full review: every later check (a fix, a human's change request, a rebase) is a local round, never another PR request ("Local review rounds"). Enforcement is **structural**: a ruleset that requires the vendor-neutral `review-gate` status leaves a PR whose head wasn't reviewed visibly unmergeable (for a local reviewer: until its final full review finished), so the trigger comment only turns that gate green sooner; it is not what makes the review mandatory. Open reviewer threads block the merge through the ruleset's required conversation resolution when the base branch's rules require it; otherwise `review-gate` itself waits for them. "Rules" means repository rulesets: classic branch protection's conversation-resolution setting isn't read, so with only that setting `review-gate` also waits on the threads
 - A refused review request (the reviewer's rate limit) is waited out and re-posted unchanged, never escalated ("Review requests and the rate limit")
-- What counts as reviewed: `reviewer_state.py`'s verdict on the current head (for a local reviewer: its finished final full review, whatever the head), and the vendor-neutral `review-gate` status it feeds, never the vendor's own check
+- What counts as reviewed: `reviewer_state.py`'s verdict on the current head (for a local reviewer: its finished final full review, whatever the head; for the harness reviewer: a final round recorded on the current head with every finding answered), and the vendor-neutral `review-gate` status it feeds, never the vendor's own check
 - `wait_for_pr_checks.py` orchestration with terminal-state polling, which refuses to wait on a PR whose merge state blocks CI
 - `merge_gate.py`: every merge blocker in one report — a report for the human, never permission to merge
 - Stacked PRs: driving every layer of a `gh stack` stack (`references/stacked-prs.md`)
@@ -49,7 +49,7 @@ The automated PR reviewer is **not hardcoded**: `.github/pr-reviewer.json` names
 jq -r '.active // "none"' .github/pr-reviewer.json
 ```
 
-**`none` (`"active": null`) means the repo has no automated reviewer**: never post a trigger or final-review comment, skip Steps 1a, 5 and 5a, and use the Step 1b pre-pass review instead. `reviewer_state.py` prints `"configured": false`, `local_review.py` / `review_preflight.py` report `not_configured`, `review-gate` posts no status (unless the repo has a CODEOWNERS file, Step 5b), `wait_for_pr_checks.py` waits on CI only, and `merge_gate.py` skips its reviewer half. Otherwise, read the active adapter's values once per session:
+**`none` (`"active": null`) means the repo has no automated reviewer, and so no automated review at all**: nothing reviews the PR. Never post a trigger or final-review comment, record no rounds, and skip Steps 1a, 5 and 5a. A repo that wants a review without a reviewer app should use `harness` (`"active": "harness"`, the template's default): the agent's own subagents review the PR ("Harness review rounds"); suggest it to the user. `reviewer_state.py` prints `"configured": false`, `local_review.py` / `review_preflight.py` report `not_configured`, `review-gate` posts no status (unless the repo has a CODEOWNERS file, Step 5b), `wait_for_pr_checks.py` waits on CI only, and `merge_gate.py` skips its reviewer half. **A local adapter** (`jq -r '.reviewers[.active].kind // "pr"' .github/pr-reviewer.json` prints `local`; the `harness` reviewer) has no app, check, trigger or logins: skip Steps 1a, 5 and 5a and the reads below, and follow "Harness review rounds". Otherwise, read the active adapter's values once per session:
 
 ```bash
 jq -r '.reviewers[.active] | "reviewer=\(.display_name) check=\(.check_name) trigger=\(.trigger_comment) final=\(.final_review_comment) logins=\(.bot_logins|join(",")) self_resolves=\(.self_resolves_threads)"' .github/pr-reviewer.json
@@ -83,7 +83,7 @@ max_fix_iterations = <round_budget.max_fix_iterations from reviewer_state.py>   
 previous_concern_fingerprints = {}   # set of (source, file, line, body-hash) tuples
 ```
 
-(With `"active": null` there is no `round_budget`: read `review_rounds.max_fix_iterations` from `.github/pr-reviewer.json`, default 5.)
+(With `"active": null` or the harness reviewer there is no `round_budget`: read `review_rounds.max_fix_iterations` from `.github/pr-reviewer.json`, default 5.)
 
 **At the top of every loop:**
 
@@ -92,7 +92,7 @@ previous_concern_fingerprints = {}   # set of (source, file, line, body-hash) tu
 3. After enumerating concerns, set aside every thread you already answered (replied with the fix SHA or a pushback, Step 4d) — the agent never resolves threads, so an answered thread stays open and is awaiting a **human**, not agent action. Compute a fingerprint for each remaining concern: `(author_login, path, line, hash(body))`, taken from the thread's **root** comment (`in_reply_to_id` null). A reply inside a thread — including your own fix-SHA and pushback replies — is not a concern of its own; never tell your replies apart by your login (the agent may post as the human reviewer), but by the thread they answer and, on a human's thread, the hidden answer marker (Step 4e). If the full set of fingerprints is identical to `previous_concern_fingerprints`, the loop is oscillating — the same issues keep resurfacing. Stop immediately and tell the user: list the stuck concerns, explain that two consecutive passes produced the same findings with no change, and ask for direction. Do **not** try to fix them again.
 4. If the fingerprint set shrank (some resolved, some still present): update `previous_concern_fingerprints` to the current set and continue.
 
-**An empty set is not proof the reviewer is satisfied.** It leaves nothing to fix *this pass*, but a fresh PR the reviewer never ran on reads empty too. Go on to Step 5 (make sure the reviewer reviewed the current head: `verdict` not `none` on `head_sha`, or a carried verdict), Step 5a and Step 6; if that review posts new findings, loop back. Hand off to Step 7 only once the reviewer ran on the current head (with `"active": null`, once the Step 1b pre-pass ran) and the set is still empty after settling.
+**An empty set is not proof the reviewer is satisfied.** It leaves nothing to fix *this pass*, but a fresh PR the reviewer never ran on reads empty too. Go on to Step 5 (make sure the reviewer reviewed the current head: `verdict` not `none` on `head_sha`, or a carried verdict), Step 5a and Step 6 (for the harness reviewer, its next round: "Harness review rounds"); if that review posts new findings, loop back. Hand off to Step 7 only once the reviewer ran on the current head (for the harness reviewer, a final round recorded on it; with `"active": null` there is no review to wait for) and the set is still empty after settling.
 
 A parallel-mode iteration counts as **one** outer iteration regardless of how many bughunters were dispatched — fingerprint comparison happens at enumeration, not per-bughunter.
 
@@ -102,7 +102,7 @@ A parallel-mode iteration counts as **one** outer iteration regardless of how ma
 
 ### Review-round budget (PR incremental rounds)
 
-Adversarial review always finds *something*, and repeated rounds don't converge: each samples a few more, smaller findings. So PR review rounds are budgeted, and the budget is computed, not remembered. **These fields govern PR-round reviewers only; with `local_review.configured: true`, follow `local_review` (`allowed`, `budget_spent`) instead** ("Local review rounds"): its PR caps are zero, so `trigger_allowed` and `final_review_due` say nothing about when it may post its final review or keep fixing. `reviewer_state.py` reports `round_budget`:
+Adversarial review always finds *something*, and repeated rounds don't converge: each samples a few more, smaller findings. So PR review rounds are budgeted, and the budget is computed, not remembered. **These fields govern PR-round reviewers only; with `local_review.configured: true`, follow `local_review` (`allowed`, `budget_spent`) instead** ("Local review rounds", or "Harness review rounds" when `local_review.kind` is `"local"`): its PR caps are zero, so `trigger_allowed` and `final_review_due` say nothing about when it may post its final review or keep fixing. `reviewer_state.py` reports `round_budget`:
 
 - `phase` (`before_final` / `after_final`) and `incremental_before_final` / `incremental_after_final` `{used, cap}`: the exact trigger comments on this PR, counted before and after its first final-review request.
 - `trigger_allowed`: another trigger fits the current phase. **Post a trigger comment only while it is `true`.**
@@ -116,6 +116,8 @@ What spends a round: a trigger the reviewer answered (`finished`, or `not_comple
 For a PR-round reviewer: **a fix made after the before-final budget is spent** (`final_review_due: true`) has no incremental round left to check it, so the final full review does: push the fix, then post the final full review. **When a PR-round reviewer's budget is spent and no review is left** (`trigger_allowed: false` after the final review, or at any point for a reviewer with no final review), stop pushing fixes — each push would need another review. Answer each remaining finding on its thread: push back, or file a follow-up issue for a real but non-blocking one and link it. A finding you judge must block the merge goes to the user with a request to raise the cap; never trigger past it silently.
 
 ### Local review rounds (when the adapter declares `local_review`)
+
+(The harness reviewer declares no `local_review` command, so `local_review.py` only records its rounds: follow "Harness review rounds", next.)
 
 A PR review request spends the developer's PR quota, which is small and, with some reviewers, shrinks further with sustained use (the notes file has the numbers). A reviewer whose adapter declares `local_review` can review the committed changes on the developer's machine against a **separate** allowance, so its fix rounds run there and the PR gets **one** review request: the final full review. Each local round is recorded as a plain PR comment with a hidden marker; it mentions nobody, so it is not a review request, and `reviewer_state.py` budgets the rounds from those records (`local_review`: `phase`, `before_final` / `after_final` `{used, cap}`, `allowed`, `reviewed_head`). Such a reviewer must not also review every push on its own (that spends a PR review per push); the notes file says how to switch its auto-review off.
 
@@ -143,6 +145,23 @@ A PR review request spends the developer's PR quota, which is small and, with so
 `review-gate` for such a PR is green once the final full review finished, even though later fix commits moved the head: those are re-checked locally and on the threads, not by another PR review. The reviewer's open threads still block the merge: when the base branch's rules require conversation resolution, through that rule, which GitHub re-evaluates the moment a thread resolves (`review-gate` doesn't count them then: resolving a thread fires no Actions event, so the gate would lag); otherwise `review-gate` itself waits for them, failing with `N <reviewer> thread(s) still open` until they are resolved and its periodic sweep re-runs.
 
 **A rebase, a merge from the base, or a restack does not call for a new PR review.** For such a PR, `review-gate` passes once the final full review finished and the reviewer's threads are resolved, whatever the head, so a new head from a base change needs no trigger or final-review comment. Run a local round on the new head instead, within the after-final budget. If that budget is spent and the base change introduced real risk (a conflict resolved in the PR's own lines, a base change its code depends on), ask the user to raise the cap (`max_local_after_final`); never post a PR request past it.
+
+### Harness review rounds (a local adapter)
+
+When `reviewer_state.py` reports `local_review.kind: "local"` (the `harness` reviewer, `"kind": "local"` in the config), no reviewer app is involved: you review the PR with your own subagents and record every round on the PR. **Read `references/reviewers/harness.md` first**: it holds the review engines, the reviewer prompt, the no-subagent fallback (`--inline`), the finding format, every status and the threat model. The loop:
+
+1. **Review**, on the round's range: an incremental round reviews the commits since the newest recorded round, a final round the whole PR diff (`merge-base HEAD origin/<base>`..HEAD). `python3 <skill-dir>/scripts/harness_review.py plan --repo <owner>/<repo> --range <A>..<B> --issue <n>` prints the engines and the request for each. When its `cli` is set, `harness_review.py run-cli` (same arguments) runs the round in that developer's own CLI and reads the reply. Otherwise dispatch a subagent with fresh context with `requests.skill` when the configured skill is installed in your harness, else with `requests.prompt`. **If the round gets to the skill and you don't have it, warn the user loudly in chat** and give its `install_url` (wording in the notes). Read a subagent's reply with `harness_review.py parse <reply-file>`: `failed` is never a clean round, so say so and use the next engine.
+2. **Verify and answer**: check each finding against the code (Step 3's discipline) and give every one a disposition: `fix`, `won't fix: <reason>` or `follow-up: #<issue>`. Keep every finding the reviewer returned.
+3. **Record before committing any fix**, from the PR's worktree with the head pushed (`record` needs the local HEAD to be the PR head):
+   ```bash
+   python3 <skill-dir>/scripts/local_review.py --repo <owner>/<repo> --pr <num> --record findings.json --engine <cli:<name>|skill:<name>|prompt> [--final] [--inline]
+   ```
+   `reviewed` → fix the `fix` findings, push, run the next round; `already_reviewed` → this head has an incremental round, push first; `budget_spent` → move to the final round; `head_mismatch` → if you committed fixes after the review, record from the reviewed head (or rerun the review on the new head), else push and record again; `invalid_findings` → fix the file (nothing was posted); `failed` with `record_body` → post it by hand, don't record again.
+4. **Finish with a `--final` round on the final head.** Only incremental rounds are budgeted (`max_local_before_final`, `max_local_after_final`, plus `local_rounds_per_change_request`); a final round is never refused, and `max_fix_iterations` (Loop guards) is what stops a loop that doesn't converge.
+
+After `--record --final`, `review-gate` flips only when the `issue_comment` workflow run finishes: wait for `review-gate` on `head_sha` to read success before treating it as green; until then a stale "no final round" failure is expected.
+
+**The bar**: `review-gate` is green once `local_review.head_final` is a final round on `head_sha` with `open` 0 (every finding answered with `won't fix` or `follow-up`). Anything that moves the head (a `fix` from the final round, a human's change request, a merge from the base, a restack) needs a new final round. There is no trigger, final-review comment or reviewer thread, so Steps 1a, 5 and 5a don't apply. A round counts only when its author has write access; a login in `local_review.unverified_authors` is a gating concern ("could not verify write access" in the notes).
 
 ### Review requests and the rate limit
 
@@ -172,8 +191,6 @@ digraph resolve_pr_concerns {
     "Find open PR for current branch" [shape=box];
     "PR exists?" [shape=diamond];
     "Stop — nothing to do" [shape=doublecircle];
-    "Bots configured on PR?" [shape=diamond];
-    "Optional: superpowers:requesting-code-review\n(fresh reviewer subagent)" [shape=box];
     "Increment iteration; check max" [shape=box];
     "Max iterations hit?" [shape=diamond];
     "Surface stuck concerns → user" [shape=doublecircle];
@@ -182,8 +199,8 @@ digraph resolve_pr_concerns {
     "Same fingerprints as last pass?" [shape=diamond];
     "Oscillation — surface to user" [shape=doublecircle];
     "Concerns?" [shape=diamond];
-    "Ensure a review of the head\n(trigger only if needed and trigger_allowed)" [shape=box];
-    "Final full review, once (Step 5a)" [shape=box];
+    "Ensure a review of the head\n(trigger only if needed and trigger_allowed;\nharness: record a round)" [shape=box];
+    "Final full review, once (Step 5a;\nharness: a final round on the head)" [shape=box];
     "Wait for checks (wait_for_pr_checks.py)" [shape=box];
     "Status summary + merge_gate.py report\n(verification-before-completion)" [shape=doublecircle];
     "Classify each concern\n(superpowers:receiving-code-review)" [shape=box];
@@ -198,18 +215,15 @@ digraph resolve_pr_concerns {
 
     "Start" -> "Init loop guards" -> "Find open PR for current branch" -> "PR exists?";
     "PR exists?" -> "Stop — nothing to do" [label="no"];
-    "PR exists?" -> "Bots configured on PR?" [label="yes"];
-    "Bots configured on PR?" -> "Optional: superpowers:requesting-code-review\n(fresh reviewer subagent)" [label="no"];
-    "Bots configured on PR?" -> "Increment iteration; check max" [label="yes"];
-    "Optional: superpowers:requesting-code-review\n(fresh reviewer subagent)" -> "Increment iteration; check max";
+    "PR exists?" -> "Increment iteration; check max" [label="yes"];
     "Increment iteration; check max" -> "Max iterations hit?";
     "Max iterations hit?" -> "Surface stuck concerns → user" [label="yes"];
     "Max iterations hit?" -> "Enumerate concerns" [label="no"];
     "Enumerate concerns" -> "Fingerprint concerns" -> "Same fingerprints as last pass?";
     "Same fingerprints as last pass?" -> "Oscillation — surface to user" [label="yes"];
     "Same fingerprints as last pass?" -> "Concerns?" [label="no"];
-    "Concerns?" -> "Ensure a review of the head\n(trigger only if needed and trigger_allowed)" [label="none"];
-    "Ensure a review of the head\n(trigger only if needed and trigger_allowed)" -> "Final full review, once (Step 5a)" -> "Wait for checks (wait_for_pr_checks.py)" -> "Status summary + merge_gate.py report\n(verification-before-completion)";
+    "Concerns?" -> "Ensure a review of the head\n(trigger only if needed and trigger_allowed;\nharness: record a round)" [label="none"];
+    "Ensure a review of the head\n(trigger only if needed and trigger_allowed;\nharness: record a round)" -> "Final full review, once (Step 5a;\nharness: a final round on the head)" -> "Wait for checks (wait_for_pr_checks.py)" -> "Status summary + merge_gate.py report\n(verification-before-completion)";
     "Concerns?" -> "Classify each concern\n(superpowers:receiving-code-review)" [label="some"];
     "Classify each concern\n(superpowers:receiving-code-review)" -> "Parallel-mode gate: 2-4 simple,\ndir-disjoint, bounded, no rearch?";
     "Parallel-mode gate: 2-4 simple,\ndir-disjoint, bounded, no rearch?" -> "AskUserQuestion: parallel?" [label="yes"];
@@ -258,15 +272,11 @@ gh api repos/<owner>/<repo>/issues/<num>/comments --paginate \
 
 - If a recent push got a review by a reviewer login that was **not** preceded by a trigger comment → **auto-on-push** → set `REVIEWER_AUTORUN=enabled` and **skip** the explicit trigger comment (Step 5); after each push, just wait for the auto-review.
 - If reviews only ever appear right after a trigger comment → **manual** → keep posting the trigger comment.
-- If the reviewer's check never appears and no review lands → the reviewer may not be installed/enabled (see Step 1b and the notes file's install steps).
-- If `reviewer_state.py` reports `local_review.configured: true` → the reviewer reviews locally: no trigger comments at all; run the fix rounds with `local_review.py` ("Local review rounds"). Auto-on-push should be off for it (each automatic review spends a PR review); if it isn't, tell the user (the notes file says how to switch it off).
+- If the reviewer's check never appears and no review lands → the reviewer may not be installed/enabled (the notes file has its install steps); until it is, the PR gets no automated review, as with `"active": null`.
+- If `reviewer_state.py` reports `local_review.configured: true` → the reviewer reviews locally: no trigger comments at all; run the fix rounds with `local_review.py` ("Local review rounds", or "Harness review rounds" when `local_review.kind` is `"local"`). Auto-on-push should be off for it (each automatic review spends a PR review); if it isn't, tell the user (the notes file says how to switch it off).
 - The reviewer's check merely being present is **not** evidence of auto-on-push: a vendor check can register at once as "Review skipped" and pass (the notes file says when). Judge the mode by reviews, not by the check.
 
 Surface the detected mode to the user in one line ("The reviewer auto-runs on push here — I won't post redundant trigger comments"). If a push in `enabled` mode draws no review, the reviewer may have paused auto-review: switch to `manual` for the rest of the PR (Step 5).
-
-### Step 1b (optional). Pre-pass code review when no bots are configured
-
-If the repo has no automated PR reviewers configured (`"active": null`, or Step 1a found the configured reviewer `absent`, and no Copilot review or equivalent), invoke `superpowers:requesting-code-review` to dispatch a fresh reviewer subagent against the PR's SHA range before enumerating. Skip this when the repo already has bot review configured — only relevant for repos lacking one.
 
 ### Step 1c. Is the PR a layer of a stack?
 
@@ -371,7 +381,7 @@ git merge origin/<base> --no-edit     # resolve conflicts if any
 git push
 ```
 
-Then **loop back**: the push re-runs CI, and you re-read `reviewer_state.py` (Step 5) so the green checks + review reflect the post-merge state. The sync changed the head SHA, but that alone doesn't make the review stale: when the merge left the PR's own diff unchanged, `reviewer_state.py` carries the previous verdict onto the new head (`verdict_carried_from`, `verdict_carry_reason: same_patch`) and `needs_trigger` stays `false`, and `review-gate` counts the carried verdict. When a conflict resolution edited a line of the PR's own diff, the head needs a fresh review and `needs_trigger` is `true` (a local reviewer's `needs_trigger` stays `false`: run a local round on the new head instead, "Local review rounds"). **Act on `needs_trigger`, never on "the SHA changed."** (Checking for a same-patch carry costs a few extra GitHub reads per head that has no verdict of its own.) Only a branch GitHub doesn't report as `CONFLICTING` / `DIRTY` (or `BEHIND`, under the up-to-date rule), green **on that state** — including a reviewer verdict on the current head, own or carried, when a reviewer is active — is merge-ready. (With `"active": null` there is nothing to re-trigger: CI green on the merged state is the bar.) If a merge conflict needs human judgment, surface it; otherwise resolve it yourself. **A stack layer is never merged into**: see `references/stacked-prs.md`.
+Then **loop back**: the push re-runs CI, and you re-read `reviewer_state.py` (Step 5) so the green checks + review reflect the post-merge state. The sync changed the head SHA, but that alone doesn't make the review stale: when the merge left the PR's own diff unchanged, `reviewer_state.py` carries the previous verdict onto the new head (`verdict_carried_from`, `verdict_carry_reason: same_patch`) and `needs_trigger` stays `false`, and `review-gate` counts the carried verdict. When a conflict resolution edited a line of the PR's own diff, the head needs a fresh review and `needs_trigger` is `true` (a local reviewer's `needs_trigger` stays `false`: run a local round on the new head instead, "Local review rounds"). **The harness reviewer (`local_review.kind == "local"`) gets no carried verdict**: its `needs_trigger` is always `false` and `review-gate` counts only rounds recorded on `head_sha`, so any new head, a clean merge or restack included, needs a new final round (`local_review.py --record --final`) on that head ("Harness review rounds"). For an app reviewer, **act on `needs_trigger`, never on "the SHA changed."** (Checking for a same-patch carry costs a few extra GitHub reads per head that has no verdict of its own.) Only a branch GitHub doesn't report as `CONFLICTING` / `DIRTY` (or `BEHIND`, under the up-to-date rule), green **on that state** — including a reviewer verdict on the current head, own or carried, when a reviewer is active — is merge-ready. (With `"active": null` there is nothing to re-trigger: CI green on the merged state is the bar.) If a merge conflict needs human judgment, surface it; otherwise resolve it yourself. **A stack layer is never merged into**: see `references/stacked-prs.md`.
 
 ### 2g. Per-test timeout — coach, don't just relay
 
@@ -504,7 +514,7 @@ After all concerns are resolved and pushed, the configured reviewer must re-revi
 
   If the reply refuses it for the rate limit (`rate_limit.refused`), it never ran: wait until `rate_limit.retry_after` and post the same trigger again ("Review requests and the rate limit"). Never post the final full review instead.
 
-- **`REVIEWER_AUTORUN=absent`** (reviewer not installed/enabled): there's nothing to re-trigger; rely on the Step 1b pre-pass review instead, and tell the user the configured reviewer isn't enabled on the repo (the notes file has its install steps).
+- **`REVIEWER_AUTORUN=absent`** (reviewer not installed/enabled): there's nothing to re-trigger, and the PR gets no automated review until it is. Tell the user the configured reviewer isn't enabled on the repo (the notes file has its install steps), and that `harness` reviews without an app ("Harness review rounds").
 
 **Confirm a review actually started, after every push.** Watch ~30 seconds — and at least until the new head's first commit status appears, because `reviewer_state.py` dates the head's arrival by it and a trigger posted earlier can read as "not on this head" — for review activity on the new head: a reviewer review of it (`reviewer_state.py`'s `verdict` leaves `none`), `review_running: true`, or an in-progress signal the notes file describes. **The reviewer's check merely registering is not evidence that a review started** — a vendor check can register at once as "Review skipped" and pass (the notes file says when). If nothing started in `enabled` mode, auto-run is off for this PR: post the trigger comment, and **once you have had to comment, stay in comment mode for the rest of the PR** (every later push: watch, confirm nothing started, post the trigger). The external-bot window in `wait_for_pr_checks.py` is a settle *after* this decision, not a replacement for it.
 
@@ -541,13 +551,15 @@ Posting it early does no harm (it still counts), but the incremental loop is che
 
 **The skills-update lane, when the repo has opted in.** A repo opts in with `.github/skills-update-lane.json` on its default branch (the template ships none; copy `references/skills-update-lane.example.json`: `cp .agents/skills/resolve-pr-concerns/references/skills-update-lane.example.json .github/skills-update-lane.json`, then set `branch` and `authors` to the update workflow's). A PR in that lane (opened by one of those authors from that branch in this repo, with its newest push made by one of them, touching only `skills-lock.json` and tag-pinned skills' folders) needs no review request: don't post a trigger or final-review comment, and `review-gate` passes it as `skills-update: tag-pinned skills only, no review required`, on the CODEOWNERS half too. Without the file, nothing changes.
 
+**The release-pin lane, in the skills' source repo only.** With `.github/release-pin-lane.json` on the default branch, the re-pin PR `release.yml` opens needs no review request either: one of the file's `authors` opened it and pushed its head, from a `release-pin-vX.Y.Z` branch of this repo, and it only modifies `.github/template-skills-lock.json`. `review-gate` passes it as `release-pin: template skills lock only, no review required`. A re-pin PR a person opened or pushed to is not in the lane.
+
 **For every other PR, run the reviewer even on a one-line or "trivial" PR** — it is one request. The only sanctioned way to merge without a green `review-gate` is the maintainer's ruleset bypass, a **human** action that is deliberate and audit-visible in the ruleset's bypass log. The agent never takes it, and never treats skipping the review as a quiet convention for small PRs. (A stack can't be merged with a bypass at all.)
 
 **Code owners.** If the default branch has a CODEOWNERS file naming user owners, `review-gate` also fails while a changed path's owner hasn't approved the head, with or without a reviewer configured — unless the PR's author owns that path themselves: the status reads `@<owner> must approve: <path>`. That is not a finding to fix but a human approval to wait for: report it to the user naming the owner and the path, and never move files to dodge it. Paths owned only by a team or an email are left to GitHub's own code-owner rule; without such a file the check is invisible.
 
 ## Step 6: Wait for every check to settle
 
-A PR isn't done while CI or bot reviews are still pending. **Run this settle only once the reviewer has nothing left for you on the final head** (with `"active": null`, as soon as your fixes are pushed) — a verdict on it, and every finding fixed or answered (a pushback leaves the verdict at `findings` for good), plus, if the adapter has one, the final full review `finished` (Step 5a); a local reviewer needs no verdict on the final head, only its final full review `finished` and every finding fixed or answered. Between reviewer rounds, poll `reviewer_state.py` instead: this helper waits on the whole suite, which is exactly what you don't want mid-loop. Use the bundled helper:
+A PR isn't done while CI or bot reviews are still pending. **Run this settle only once the reviewer has nothing left for you on the final head** (with `"active": null`, as soon as your fixes are pushed) — a verdict on it, and every finding fixed or answered (a pushback leaves the verdict at `findings` for good), plus, if the adapter has one, the final full review `finished` (Step 5a); a local reviewer needs no verdict on the final head, only its final full review `finished` and every finding fixed or answered; the harness reviewer needs a final round recorded on the final head with every finding answered (`local_review.head_final.open` 0). Between reviewer rounds, poll `reviewer_state.py` instead: this helper waits on the whole suite, which is exactly what you don't want mid-loop. Use the bundled helper:
 
 ```bash
 python3 <skill-dir>/scripts/wait_for_pr_checks.py <pr-number> <owner>/<repo> \
@@ -560,7 +572,7 @@ It first reads the merge state (a `CONFLICTING` / `DIRTY` PR runs no CI, so it e
 - `1` — one or more checks failed/cancelled; loop back to Step 2 and treat the failure as a new concern. (A cancelled run of the review-gate workflow's `compute review gate status` job is superseded-run noise and doesn't count — unless no passing `review-gate` status exists.)
 - `2` — timed out (default 20 minutes, `--timeout-min`), or the final `gh pr checks` read failed so the result is unknown (`ERROR: could not read the PR's checks`) — never read that as a pass. Surface to the user; they decide whether to wait longer, re-run, or investigate.
 - `3` — the merge state blocks CI (`CONFLICTING` / `DIRTY`): resolve it (Step 2f), push, and run it again.
-- `64` — usage error, an explicit `--config` that doesn't exist, or an invalid `.github/pr-reviewer.json` (including an active reviewer with no `bot_logins`); fix the config. (A repo with **no** reviewer config, or `"active": null`, is fine — the helper notes it and waits on CI only, per Step 1b.)
+- `64` — usage error, an explicit `--config` that doesn't exist, or an invalid `.github/pr-reviewer.json` (including an active reviewer with no `bot_logins`); fix the config. (A repo with **no** reviewer config, or `"active": null`, is fine — the helper notes it and waits on CI only, as it does for the harness reviewer, which has no check to wait for.)
 
 If new bot findings landed during the wait, loop back to Step 1 and address them. Only when this helper exits 0 **and** there are no new comments to address is the job done.
 
@@ -581,16 +593,16 @@ End with a short status summary:
 - What's still outstanding (if anything), quoting `merge_gate.py`'s `blockers`.
 - Whether the reviewer's trigger comment was posted (or auto-run was relied on) and what to expect next.
 - Current `mergeStateStatus` from the fresh `gh pr view` call. **Never call a PR merge-ready while GitHub reports `CONFLICTING` or `DIRTY`, or while it is `BEHIND` under the up-to-date rule** (`BEHIND` blocks only under that rule; `merge_gate.py` decides) — that's an unresolved gating concern (Step 2f), not a footnote. With a merge queue, a PR behind its base is fine.
-- **The reviewer has reviewed the current head and its final full review is done** (skip this with no reviewer active, `"active": null`; say the PR had no automated review, only the Step 1b pre-pass if you ran one). Read `reviewer_state.py`: `verdict` is `pass` / `findings` on `head_sha` (own or carried, `verdict_carried_from`), every entry in `open_findings` has your reply (fix SHA or pushback) — you never resolve threads, so report the answered ones still open as waiting on a human to resolve them, not as something left for you to do — every `unthreaded_findings` entry has a line in your one disposition comment (Step 2a), and `final_review_outcome` is `finished` or `not_required`. For a local reviewer (`local_review.configured: true`) the verdict on the head isn't needed: the final full review `finished` and every reviewer thread answered is the bar. If the ruleset requires it, the `review-gate` status must be green too (and any `@<owner> must approve` met, Step 5b); the answered threads hold the merge until a human resolves them: separately, through the ruleset's required conversation resolution, when the base branch's rules require it; otherwise through `review-gate` itself, which waits for them. **The reviewer's own check is not evidence** — it can pass on a head it skipped or was rate-limited on. A missing review or final review is a gating concern exactly like a blocking merge state; report it explicitly, never as a footnote.
+- **The reviewer has reviewed the current head and its final full review is done** (skip this with no reviewer active, `"active": null`; say the PR had no automated review). Read `reviewer_state.py`: `verdict` is `pass` / `findings` on `head_sha` (own or carried, `verdict_carried_from`), every entry in `open_findings` has your reply (fix SHA or pushback) — you never resolve threads, so report the answered ones still open as waiting on a human to resolve them, not as something left for you to do — every `unthreaded_findings` entry has a line in your one disposition comment (Step 2a), and `final_review_outcome` is `finished` or `not_required`. For a local reviewer (`local_review.configured: true`) the verdict on the head isn't needed: the final full review `finished` and every reviewer thread answered is the bar. For the harness reviewer (`local_review.kind == "local"`) the bar is a final round recorded on `head_sha` (`local_review.head_final` is not null) with every finding answered (`head_final.open == 0`), and the `review-gate` status green if the ruleset requires it; its `verdict` only mirrors `head_final`, it has no final-review comment or reviewer thread, and a login in `local_review.unverified_authors` is a gating concern (`references/reviewers/harness.md`). If the ruleset requires it, the `review-gate` status must be green too (and any `@<owner> must approve` met, Step 5b); the answered threads hold the merge until a human resolves them: separately, through the ruleset's required conversation resolution, when the base branch's rules require it; otherwise through `review-gate` itself, which waits for them. **The reviewer's own check is not evidence** — it can pass on a head it skipped or was rate-limited on. A missing review or final review is a gating concern exactly like a blocking merge state; report it explicitly, never as a footnote.
 - **No human request for changes stands, and no human item is unanswered.** Read `human_review.py` (Step 2h): `open_concern_count` is 0 and `changes_requested_by` is empty. `merge_gate.py` blocks on the same request. While a reviewer's request stands, the PR is **not** merge-ready even with every item answered: report it as "waiting on @<login>'s re-review" (name `awaiting_rereview`), never as ready.
 - **For a stack**, one row per layer (PR, CI, verdict on head, final full review, open threads, merge state), then the `merge_gate.py --stack` verdict: the stack is merge-ready only when every layer is (`references/stacked-prs.md`).
 - **A human resolves the threads and performs the final merge.** This skill drives the PR to merge-ready and **stops**: every thread answered and left open for its reviewer, never `resolveReviewThread` to force a green state, never a self-merge. Merge only if the user gives a one-off, explicit permission for **this** PR; it never carries over to another PR, and nothing in this skill's or `merge_gate.py`'s output counts as permission. With a merge queue on, merging means "Merge when ready", which enqueues the PR and lets the queue test it against the latest base.
 
 ## Red flags — stop and reassess
 
-- Describing a `CONFLICTING` / `DIRTY` branch — or a `BEHIND` one under the up-to-date rule — as merge-ready, or framing "update the branch from base" as optional / the merger's call — it is a **gating** Step-2f concern: merge base in, re-run CI, re-read `needs_trigger`, then re-assess. (Merging the base into a branch GitHub reports `CLEAN` just because it is behind is wasted work under a merge queue.)
+- Describing a `CONFLICTING` / `DIRTY` branch — or a `BEHIND` one under the up-to-date rule — as merge-ready, or framing "update the branch from base" as optional / the merger's call — it is a **gating** Step-2f concern: merge base in, re-run CI, re-read `needs_trigger` (the harness reviewer: record a new final round instead), then re-assess. (Merging the base into a branch GitHub reports `CLEAN` just because it is behind is wasted work under a merge queue.)
 - Polling `wait_for_pr_checks.py` or `gh pr checks` on a `CONFLICTING` / `DIRTY` PR — no CI will ever start; de-conflict first.
-- Re-triggering because "the SHA changed" after a clean merge from base — read `needs_trigger`; a carried verdict needs no new review.
+- Re-triggering an app reviewer because "the SHA changed" after a clean merge from base — read `needs_trigger`; a carried verdict needs no new review. The harness reviewer is the opposite: it never carries, so a clean merge, rebase or restack needs a new final round on the new head.
 - Calling a PR merge-ready while `human_review.py` lists an open human item or a standing `changes_requested_by` — a human's request for changes blocks exactly like a red check (Step 7).
 - Resolving a human reviewer's thread, or answering a human thread or review body without the answer marker, or answering a review body's items in separate comments — resolution is the human's sign-off, an unmarked answer keeps being listed, and scattered answers make the reviewer hunt (Step 4e).
 - About to merge the PR yourself without a one-off, explicit permission for this PR, or reading `merge_gate.py`'s `mergeable: true` as that permission — merge-ready is a report to the human.
@@ -603,6 +615,7 @@ End with a short status summary:
 - Waiting on a `pending` review past 60 minutes, or re-posting silently on a timeout — hand it to the user.
 - Answering a refused (rate-limited) request with a different request, or re-posting it before `rate_limit.retry_after` — wait, then re-post the SAME request ("Review requests and the rate limit").
 - Posting the trigger comment for a reviewer that reviews locally — its fix rounds go through `local_review.py`; the PR's one request is the final full review.
+- Recording a harness round that leaves out a finding the reviewer returned, carries a disposition you didn't verify, or comes after you committed its fixes — record every finding, verified, on the head it reviewed (`references/reviewers/harness.md`).
 - About to `git merge origin/<base>` into a stack layer, or `gh pr merge` a layer, or call a stack merge-ready from its top layer alone (`references/stacked-prs.md`).
 - About to install `gh stack` (or any other CLI extension or system tool) on the user's machine — show them the command instead.
 - A concern shows up in a category you don't recognize (e.g. a third-party SAST bot you haven't seen) — surface it to the user, don't auto-classify.
@@ -622,7 +635,7 @@ End with a short status summary:
 |---------|-----|
 | Treating every concern as simple → aggressive auto-fixes diverging from user intent | Default to AskUserQuestion when there's any judgment involved; apply `superpowers:receiving-code-review` discipline first |
 | Implementing reviewer suggestions without verifying they're correct for the codebase | Wrap every concern in `superpowers:receiving-code-review`'s verify-before-implement pass — including the "simple" ones |
-| Skipping the reviewer re-trigger after fixes | It's the last step — never skip; new code → new review (auto-run or the trigger comment, per Step 1a), unless the verdict carried (`needs_trigger: false`); a local reviewer runs a local round instead |
+| Skipping the reviewer re-trigger after fixes | It's the last step — never skip; new code → new review (auto-run or the trigger comment, per Step 1a), unless the verdict carried (`needs_trigger: false`); a local reviewer runs a local round instead; the harness reviewer never carries and records a final round on the final head |
 | Assuming the reviewer auto-runs (or assuming it never does) | Watch ~30s after each push; post the trigger only if no review started, then stay in comment mode for that PR (Step 5) |
 | Skipping the final full review because the incremental reviews are clean | Post the adapter's `final_review_comment` once (Step 5a); it re-reviews the whole diff |
 | Watching only for a verdict while the reviewer already replied "failed" or "no changes" | Poll `reviewer_state.py` and stop on any terminal `incremental_review_outcome` ("The reviewer poll loop") |

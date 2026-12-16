@@ -9,7 +9,7 @@ script lists it (resolve-pr-concerns Step 2h). It leaves the bot's findings to
 
 A **human** is any author that isn't a GitHub ``Bot``, doesn't end in ``[bot]`` and
 isn't one of the logins of any reviewer in ``.github/pr-reviewer.json``. With no
-reviewer config at all (Step 1b), only GitHub Bot accounts are excluded.
+reviewer config at all, only GitHub Bot accounts are excluded.
 
 The agent posts as whoever runs it, who can be the reviewer, so its answers are told
 apart by a hidden marker, never by login: ``ANSWER_MARKER`` on a thread reply, and
@@ -104,7 +104,7 @@ def load_bot_logins(config_path: Path | None = None) -> frozenset[str]:
     ----------
     config_path : Path | None
         An explicit reviewer config, which must exist; or ``None`` for the repo's
-        default, whose absence means no reviewer is configured (Step 1b) and yields
+        default, whose absence means no reviewer is configured and yields
         an empty set, so only GitHub Bot accounts are excluded as non-human.
 
     Returns

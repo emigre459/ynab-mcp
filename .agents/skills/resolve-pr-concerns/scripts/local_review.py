@@ -27,6 +27,10 @@ status:
 - ``budget_spent`` (65): this phase's local rounds are used up; never run past the
   cap silently.
 - ``head_mismatch`` (65): the local HEAD isn't the PR head; push, or check it out.
+- ``record_required`` (64): a local (harness) adapter runs no command; the agent runs
+  the review itself and records the round with ``--record``.
+- ``invalid_findings`` (64, ``--record`` only): the findings file is not valid JSON
+  or a finding is malformed; nothing is posted.
 - ``failed`` (1): the review command, git or GitHub failed; ``detail`` and
   ``remedy`` say why. If the round ran but recording it failed, the result carries
   the ``findings`` and the ``record_body`` to post by hand: don't re-run.
@@ -36,12 +40,18 @@ command ran, ``remaining_after``: the reviews left per the preflight before and
 after it (``null`` when unreadable). The PR record carries both too.
 
 A usage error or a bad reviewer config exits 64.
+
+``--record PATH [--final] [--inline] [--engine ENGINE]`` records a round an agent ran
+itself (a local adapter only): PATH is the findings JSON
+(``reviewer_state.validate_findings``), ENGINE what reviewed it: ``prompt``,
+``skill:<name>`` or ``cli:<name>``. Without it the record says the engine isn't stated.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess  # nosec B404 -- fixed git/gh argv or the repo's own config
 import sys
 import time
@@ -52,16 +62,23 @@ from typing import Any, NamedTuple
 import review_preflight
 from reviewer_state import (
     BASE_PLACEHOLDER,
+    ENGINE_NAME,
     LOCAL_FINDING_FIELDS,
+    REJECT_ALL,
     LocalReviewSpec,
     NoActiveReviewer,
     ReviewerAdapter,
     RoundCaps,
+    WriterCheck,
     _gh_json,
+    make_writer_check,
+    agent_review_state,
+    disposition_kind,
     load_reviewer,
     load_round_caps,
     local_review_marker,
     local_review_state,
+    validate_findings,
 )
 
 EXIT_CODES = {
@@ -72,9 +89,12 @@ EXIT_CODES = {
     "budget_spent": 65,
     "head_mismatch": 65,
     "failed": 1,
+    "record_required": 64,
+    "invalid_findings": 64,
 }
 #: Findings listed in the PR record; the rest are counted, and the JSON has them all.
 _MAX_LISTED = 30
+_ENGINE_RE = re.compile(rf"prompt|(?:skill|cli):{ENGINE_NAME}")
 #: Right after a push the PR API can still name the old head for a few seconds.
 _API_CATCH_UP_TRIES = 6
 _API_CATCH_UP_SECONDS = 5.0
@@ -89,6 +109,7 @@ class Deps(NamedTuple):
     post: Callable[[str, int, str], str]
     preflight: Callable[[ReviewerAdapter], dict[str, Any]]
     sleep: Callable[[float], None]
+    writer_check: WriterCheck = REJECT_ALL
 
 
 def _git(args: Sequence[str]) -> str:
@@ -124,8 +145,13 @@ def _post(repo: str, pr: int, body: str) -> str:
     return str(json.loads(done.stdout).get("html_url") or "")
 
 
-def real_deps() -> Deps:
+def real_deps(repo: str) -> Deps:
     """Return the subprocess-backed dependencies for a real run.
+
+    Parameters
+    ----------
+    repo : str
+        ``owner/name``, whose writers' markers count.
 
     Returns
     -------
@@ -139,6 +165,7 @@ def real_deps() -> Deps:
         post=_post,
         preflight=review_preflight.check,
         sleep=time.sleep,
+        writer_check=make_writer_check(repo, gh=_gh_json),
     )
 
 
@@ -324,6 +351,327 @@ def _record_body(
     return "\n".join(lines)
 
 
+def _result(
+    adapter: ReviewerAdapter, status: str, detail: str, **extra: Any
+) -> tuple[dict[str, Any], int]:
+    """Shape one result.
+
+    Parameters
+    ----------
+    adapter : ReviewerAdapter
+        The reviewer the result is for.
+    status : str
+        One of ``EXIT_CODES``.
+    detail : str
+        What happened, for the user.
+    **extra : Any
+        Status-specific fields.
+
+    Returns
+    -------
+    tuple[dict[str, Any], int]
+        The JSON result and its exit code.
+    """
+    return {
+        "reviewer": adapter.key,
+        "status": status,
+        "detail": detail,
+        **extra,
+    }, EXIT_CODES[status]
+
+
+def _confirmed_head(deps: Deps, repo: str, pr: int) -> tuple[str, str, str]:
+    """Return the PR head, its base ref and the local HEAD, after the API catches up.
+
+    Right after a push the PR API can still name the old head: when the local HEAD
+    is on the remote branch but not yet the PR's head, wait for the API briefly.
+    A mismatch is returned, not raised: the caller compares the first two.
+
+    Parameters
+    ----------
+    deps : Deps
+        Injected GitHub, git and sleep calls.
+    repo : str
+        Repository as ``owner/name``.
+    pr : int
+        Pull request number.
+
+    Returns
+    -------
+    tuple[str, str, str]
+        ``(head, base_ref, local)``.
+    """
+    pull = deps.gh(["api", f"repos/{repo}/pulls/{pr}"])
+    head, base_ref = pull["head"]["sha"], pull["base"]["ref"]
+    local = deps.git(["rev-parse", "HEAD"])
+    if local != head and _pushed(deps, pull["head"]["ref"], local):
+        for _ in range(_API_CATCH_UP_TRIES):
+            deps.sleep(_API_CATCH_UP_SECONDS)
+            head = deps.gh(["api", f"repos/{repo}/pulls/{pr}"])["head"]["sha"]
+            if head == local:
+                break
+    return head, base_ref, local
+
+
+def _mismatch(
+    adapter: ReviewerAdapter, pr: int, head: str, local: str, *, recording: bool = False
+) -> tuple[dict[str, Any], int]:
+    """Return the ``head_mismatch`` result for a local HEAD that isn't the PR head.
+
+    Parameters
+    ----------
+    adapter : ReviewerAdapter
+        The reviewer the result is for.
+    pr : int
+        Pull request number.
+    head : str
+        The PR's head sha.
+    local : str
+        The local HEAD sha.
+    recording : bool
+        The ``--record`` path. A round is recorded before its fixes are committed,
+        so "push, then record again" would record it against the wrong head; the
+        advice says to record from the reviewed head or rerun the review instead.
+
+    Returns
+    -------
+    tuple[dict[str, Any], int]
+        The JSON result and its exit code.
+    """
+    if recording:
+        advice = (
+            "if you committed fixes after the review, record from the reviewed "
+            "head (or rerun the review on the new head); if the PR head is just "
+            "behind, push and record again"
+        )
+    else:
+        advice = "push your commits (or check out the PR branch), then run this again"
+    return _result(
+        adapter,
+        "head_mismatch",
+        f"local HEAD {local[:7]} is not PR #{pr}'s head {head[:7]}: {advice}",
+        head=head,
+        local_head=local,
+    )
+
+
+def _code_span(text: str) -> str:
+    """Return ``text`` in an inline code span that no backtick inside it can close.
+
+    GitHub doesn't notify an ``@login`` or link a ``#12`` inside a code span, so a
+    finding title can't mention or link anybody. The fence is one backtick longer
+    than the longest run of backticks in the text.
+    """
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _disposition_text(disposition: str) -> str:
+    """Return a disposition for the comment: its prefix raw, its free text in a span.
+
+    ``won't fix: <reason>`` keeps the prefix and spans the reason, so a reason with
+    an ``@login`` mentions nobody; ``follow-up: #N`` stays raw so the issue link
+    works (any text after the number is spanned); ``fix`` is plain.
+    """
+    match = re.match(r"(won't fix:\s*|follow-up:\s*#\d+\b\s*)(.*)$", disposition)
+    if match is None:
+        return disposition
+    prefix, rest = match.groups()
+    return prefix + (_code_span(rest) if rest else "")
+
+
+def _agent_record_body(
+    adapter: ReviewerAdapter, record: dict[str, Any], findings: list[dict[str, Any]]
+) -> str:
+    """Return the PR comment that records one agent-run round (it mentions nobody)."""
+    sha7, base7 = record["head"][:7], record["base"][:7]
+    kind = "final" if record["final"] else "incremental"
+    how = "" if record["fresh_context"] else ", run inline (not a fresh context)"
+    engine = record["engine"]
+    via = f"via {_code_span(engine)}" if engine else "engine not stated"
+    if engine == "prompt" and adapter.review_skill is not None:
+        skill = _code_span(adapter.review_skill.name)
+        via += f", not the configured skill {skill}"
+    lines = [
+        local_review_marker(record),
+        (
+            f"**{adapter.display_name}**, {kind} round {record['round']}{how}, of "
+            f"`{sha7}` against `{base7}`, {via}: {len(findings)} finding(s), "
+            f"{record['open']} unanswered."
+        ),
+        "",
+    ]
+    for finding in findings[:_MAX_LISTED]:
+        where = finding["path"] + (f":{finding['line']}" if finding["line"] else "")
+        lines.append(
+            f"- **{finding['severity']}** {_code_span(where)} "
+            f"{_code_span(finding['title'])} — {_disposition_text(finding['disposition'])}"
+        )
+    if len(findings) > _MAX_LISTED:
+        lines.append(f"- …and {len(findings) - _MAX_LISTED} more")
+    lines += [
+        "",
+        (
+            "<sub>Recorded by `local_review.py --record`: the agent ran this review "
+            "itself. Not a review request.</sub>"
+        ),
+    ]
+    return "\n".join(lines)
+
+
+def record(
+    repo: str,
+    pr: int,
+    adapter: ReviewerAdapter,
+    caps: RoundCaps,
+    deps: Deps,
+    findings_text: str,
+    *,
+    final: bool,
+    inline: bool,
+    engine: str | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Record a review round the agent ran itself, within its budget.
+
+    Checks, in order: the local HEAD is the PR head; the findings parse and are
+    well-formed; an incremental round on a head that already has one is
+    ``already_reviewed``; the incremental budget allows it (a final round is never
+    refused for budget). Then it posts one PR comment carrying the marker.
+
+    The record's ``round`` is the incremental count plus one in its phase for an
+    incremental round, and the count of counted final rounds plus one for a final
+    round. ``open`` counts findings whose disposition is ``fix``.
+
+    Parameters
+    ----------
+    repo : str
+        Repository as ``owner/name``.
+    pr : int
+        Pull request number.
+    adapter : ReviewerAdapter
+        The local adapter.
+    caps : RoundCaps
+        Round caps.
+    deps : Deps
+        Injected GitHub, git, post, sleep and writer-check calls.
+    findings_text : str
+        The findings JSON.
+    final : bool
+        Record a final (whole-PR) round rather than an incremental one.
+    inline : bool
+        The review ran in the agent's own context, not a fresh one.
+    engine : str or None
+        What reviewed: ``prompt``, ``skill:<name>`` or ``cli:<name>``; ``None`` when
+        the caller didn't say.
+
+    Returns
+    -------
+    tuple[dict[str, Any], int]
+        The JSON result and its exit code.
+    """
+    if adapter.kind != "local":
+        return _result(
+            adapter,
+            "invalid_findings",
+            f"--record is for a local adapter; {adapter.key} is a PR reviewer",
+        )
+    try:
+        head, base_ref, local = _confirmed_head(deps, repo, pr)
+        if local != head:
+            return _mismatch(adapter, pr, head, local, recording=True)
+        comments = deps.gh(["api", f"repos/{repo}/issues/{pr}/comments", "--paginate"])
+        reviews = deps.gh(["api", f"repos/{repo}/pulls/{pr}/reviews", "--paginate"])
+    except subprocess.CalledProcessError as exc:
+        return _result(
+            adapter,
+            "failed",
+            f"could not read PR #{pr}'s head: `{' '.join(map(str, exc.cmd[:3]))}` "
+            f"failed: {_stderr(exc)}",
+        )
+    try:
+        findings = validate_findings(json.loads(findings_text))
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        return _result(adapter, "invalid_findings", f"findings are malformed: {exc}")
+    state = agent_review_state(
+        comments or [],
+        adapter,
+        caps,
+        head,
+        reviews=reviews or [],
+        writer_check=deps.writer_check,
+    )
+    phase = state["phase"]
+    used, cap = state[phase]["used"], state[phase]["cap"]
+    if not final:
+        if state["reviewed_head"]:
+            return _result(
+                adapter,
+                "already_reviewed",
+                f"{head[:7]} already has an incremental round: push new commits "
+                "first",
+                head=head,
+            )
+        if not state["allowed"]:
+            return _result(
+                adapter,
+                "budget_spent",
+                f"all {cap} incremental round(s) {phase.replace('_', ' ')} are used",
+                phase=phase,
+                used=used,
+                cap=cap,
+            )
+    try:
+        deps.git(["fetch", "--quiet", "origin", base_ref])
+        base = deps.git(["merge-base", "HEAD", f"origin/{base_ref}"])
+    except subprocess.CalledProcessError as exc:
+        return _result(
+            adapter,
+            "failed",
+            f"could not find the merge base with origin/{base_ref}: {_stderr(exc)}",
+        )
+    number = state["final_rounds"] + 1 if final else used + 1
+    rec = {
+        "reviewer": adapter.key,
+        "head": head,
+        "base": base,
+        "round": number,
+        "phase": phase,
+        "final": final,
+        "findings": len(findings),
+        "open": sum(1 for f in findings if disposition_kind(f["disposition"]) == "fix"),
+        "fresh_context": not inline,
+        "engine": engine,
+    }
+    body = _agent_record_body(adapter, rec, findings)
+    try:
+        url = deps.post(repo, pr, body)
+    except subprocess.CalledProcessError as exc:
+        return _result(
+            adapter,
+            "failed",
+            f"recording the round on PR #{pr} failed: {_stderr(exc)}; post "
+            "`record_body` as a PR comment once the PR is reachable",
+            findings=findings,
+            record_body=body,
+        )
+    return _result(
+        adapter,
+        "reviewed",
+        f"{'final' if final else 'incremental'} round {number}: "
+        f"{len(findings)} finding(s), {rec['open']} unanswered",
+        phase=phase,
+        round=number,
+        final=final,
+        head=head,
+        base=base,
+        findings=findings,
+        open=rec["open"],
+        comment_url=url,
+    )
+
+
 def review(
     repo: str, pr: int, adapter: ReviewerAdapter, caps: RoundCaps, deps: Deps
 ) -> tuple[dict[str, Any], int]:
@@ -349,59 +697,30 @@ def review(
     """
     spec = adapter.local_review
 
-    def done(status: str, detail: str, **extra: Any) -> tuple[dict[str, Any], int]:
-        """Shape one result.
-
-        Parameters
-        ----------
-        status : str
-            One of ``EXIT_CODES``.
-        detail : str
-            What happened, for the user.
-        **extra : Any
-            Status-specific fields.
-
-        Returns
-        -------
-        tuple[dict[str, Any], int]
-            The JSON result and its exit code.
-        """
-        return {
-            "reviewer": adapter.key,
-            "status": status,
-            "detail": detail,
-            **extra,
-        }, EXIT_CODES[status]
-
+    if adapter.kind == "local":
+        return _result(
+            adapter,
+            "record_required",
+            f"{adapter.display_name} runs no command: run the review yourself and "
+            "record it with `--record findings.json` (see "
+            "references/reviewers/harness.md)",
+        )
     if spec is None:
-        return done(
+        return _result(
+            adapter,
             "not_configured",
             f"{adapter.display_name} has no local review: use PR review rounds",
         )
     try:
-        pull = deps.gh(["api", f"repos/{repo}/pulls/{pr}"])
-        head, base_ref = pull["head"]["sha"], pull["base"]["ref"]
-        local = deps.git(["rev-parse", "HEAD"])
-        if local != head and _pushed(deps, pull["head"]["ref"], local):
-            # Pushed, but the PR API hasn't caught up yet: wait for it briefly.
-            for _ in range(_API_CATCH_UP_TRIES):
-                deps.sleep(_API_CATCH_UP_SECONDS)
-                head = deps.gh(["api", f"repos/{repo}/pulls/{pr}"])["head"]["sha"]
-                if head == local:
-                    break
+        head, base_ref, local = _confirmed_head(deps, repo, pr)
         if local != head:
-            return done(
-                "head_mismatch",
-                f"local HEAD {local[:7]} is not PR #{pr}'s head {head[:7]}: push your "
-                "commits (or check out the PR branch), then run this again",
-                head=head,
-                local_head=local,
-            )
+            return _mismatch(adapter, pr, head, local)
         comments = deps.gh(["api", f"repos/{repo}/issues/{pr}/comments", "--paginate"])
         # A human's change request after the final review buys more local rounds.
         reviews = deps.gh(["api", f"repos/{repo}/pulls/{pr}/reviews", "--paginate"])
     except subprocess.CalledProcessError as exc:
-        return done(
+        return _result(
+            adapter,
             "failed",
             f"could not read PR #{pr}'s head: `{' '.join(map(str, exc.cmd[:3]))}` "
             f"failed: {_stderr(exc)}",
@@ -410,7 +729,8 @@ def review(
         comments or [], adapter, caps, head, reviews=reviews or []
     )
     if state["reviewed_head"]:
-        return done(
+        return _result(
+            adapter,
             "already_reviewed",
             f"{head[:7]} already has a local review: push new commits first",
             head=head,
@@ -419,7 +739,8 @@ def review(
     phase = state["phase"]
     used, cap = state[phase]["used"], state[phase]["cap"]
     if not state["allowed"]:
-        return done(
+        return _result(
+            adapter,
             "budget_spent",
             f"all {cap} local round(s) {phase.replace('_', ' ')} are used",
             phase=phase,
@@ -429,7 +750,8 @@ def review(
     allowance = deps.preflight(adapter)
     remaining_before = allowance.get("remaining")
     if allowance["status"] == "exhausted":
-        return done(
+        return _result(
+            adapter,
             "exhausted",
             allowance["detail"],
             recheck_after_seconds=allowance["recheck_after_seconds"],
@@ -439,7 +761,8 @@ def review(
         deps.git(["fetch", "--quiet", "origin", base_ref])
         base = deps.git(["merge-base", "HEAD", f"origin/{base_ref}"])
     except subprocess.CalledProcessError as exc:
-        return done(
+        return _result(
+            adapter,
             "failed",
             f"could not find the merge base with origin/{base_ref}: {_stderr(exc)}",
         )
@@ -448,13 +771,15 @@ def review(
     try:
         code, stdout, stderr = deps.run(argv, float(spec.timeout_seconds))
     except FileNotFoundError:
-        return done(
+        return _result(
+            adapter,
             "failed",
             f"`{argv[0]}` is not installed",
             remedy=remedies.get("not_installed"),
         )
     except subprocess.TimeoutExpired:
-        return done(
+        return _result(
+            adapter,
             "failed",
             f"`{' '.join(argv)}` timed out after {spec.timeout_seconds}s",
             remedy=remedies.get("failed"),
@@ -466,7 +791,8 @@ def review(
     if code != 0 or not completed:
         if _start_failed_for_capacity(adapter, stdout + stderr, after_check):
             recheck = _recheck_after(adapter, after_check)
-            return done(
+            return _result(
+                adapter,
                 "exhausted",
                 f"`{' '.join(argv)}` failed to start with {remaining_before} "
                 f"review(s) left before and {remaining_after} after: the allowance "
@@ -475,7 +801,8 @@ def review(
                 remaining_before=remaining_before,
                 remaining_after=remaining_after,
             )
-        return done(
+        return _result(
+            adapter,
             "failed",
             f"`{' '.join(argv)}` exited {code} without completing: "
             f"{stderr.strip()[-500:]}",
@@ -499,7 +826,8 @@ def review(
     except subprocess.CalledProcessError as exc:
         # The review ran and spent its allowance, so hand back its findings and the
         # record: re-running would review the same head again.
-        return done(
+        return _result(
+            adapter,
             "failed",
             f"the round ran but recording it on PR #{pr} failed: {_stderr(exc)}; "
             "post `record_body` as a PR comment once the PR is reachable, don't "
@@ -509,7 +837,8 @@ def review(
             remaining_before=remaining_before,
             remaining_after=remaining_after,
         )
-    return done(
+    return _result(
+        adapter,
         "reviewed",
         f"round {used + 1} of {cap} {phase.replace('_', ' ')}: "
         f"{len(findings)} finding(s)",
@@ -544,7 +873,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--config", type=Path, default=None, help="reviewer config path"
     )
+    parser.add_argument(
+        "--record",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="record an agent-run round from this findings JSON (local adapter)",
+    )
+    parser.add_argument("--final", action="store_true", help="with --record")
+    parser.add_argument("--inline", action="store_true", help="with --record")
+    parser.add_argument(
+        "--engine",
+        default=None,
+        help="with --record, what reviewed: prompt, skill:<name> or cli:<name>",
+    )
     args = parser.parse_args(argv)
+    if args.record is None and (args.final or args.inline or args.engine is not None):
+        print("--final, --inline and --engine need --record", file=sys.stderr)
+        return 64
+    if args.engine is not None and not _ENGINE_RE.fullmatch(args.engine):
+        print(
+            f"--engine must be prompt, skill:<name> or cli:<name>, not {args.engine!r}",
+            file=sys.stderr,
+        )
+        return 64
     try:
         adapter = load_reviewer(args.config)
         caps = load_round_caps(args.config)
@@ -555,7 +907,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (FileNotFoundError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 64
-    result, code = review(args.repo, args.pr, adapter, caps, real_deps())
+    if args.record is not None:
+        if adapter.kind != "local":
+            print(
+                f"--record is for a local adapter; {adapter.key} is a PR reviewer",
+                file=sys.stderr,
+            )
+            return 64
+        try:
+            text = args.record.read_text()
+        except OSError as exc:
+            print(f"cannot read findings file {args.record}: {exc}", file=sys.stderr)
+            return 64
+        result, code = record(
+            args.repo,
+            args.pr,
+            adapter,
+            caps,
+            real_deps(args.repo),
+            text,
+            final=args.final,
+            inline=args.inline,
+            engine=args.engine,
+        )
+    else:
+        result, code = review(args.repo, args.pr, adapter, caps, real_deps(args.repo))
     print(json.dumps(result, indent=2))
     return code
 
