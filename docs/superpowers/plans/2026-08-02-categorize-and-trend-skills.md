@@ -152,7 +152,7 @@ def test_verify_fails_even_when_net_count_increased(
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```bash
-cd /Users/davemcrench/Projects/ynab-mcp/.claude/worktrees/categorize-and-trend-skills
+cd <repo-root>/.claude/worktrees/categorize-and-trend-skills
 uv run pytest .agents/skills/categorize-unapproved-transactions/scripts/test_check_no_approvals.py -v
 ```
 
@@ -270,7 +270,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run tests to verify they pass**
 
 ```bash
-cd /Users/davemcrench/Projects/ynab-mcp/.claude/worktrees/categorize-and-trend-skills
+cd <repo-root>/.claude/worktrees/categorize-and-trend-skills
 uv run pytest .agents/skills/categorize-unapproved-transactions/scripts/test_check_no_approvals.py -v
 ```
 
@@ -436,7 +436,7 @@ EOF
 - [ ] **Step 1: Confirm the wider repo quality gates are unaffected**
 
 ```bash
-cd /Users/davemcrench/Projects/ynab-mcp/.claude/worktrees/categorize-and-trend-skills
+cd <repo-root>/.claude/worktrees/categorize-and-trend-skills
 make lint
 make tests
 ```
