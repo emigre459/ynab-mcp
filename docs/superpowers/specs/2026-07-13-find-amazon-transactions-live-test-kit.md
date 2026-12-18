@@ -1,6 +1,6 @@
 # Live test kit — find-amazon-transactions (issue #15)
 
-Everything below runs from this worktree: `/Users/davemcrench/Projects/ynab-mcp/.claude/worktrees/15-amazon-transactions`
+Everything below runs from this worktree: `<repo-root>/.claude/worktrees/15-amazon-transactions`
 
 ## 1. Configure credentials
 

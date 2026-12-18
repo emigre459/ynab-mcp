@@ -1,6 +1,6 @@
 # Live test kit — retry/backoff + payee-lookup N+1 fix (issue #17)
 
-Everything below runs from this worktree: `/Users/davemcrench/Projects/ynab-mcp/.worktrees/17-retry-backoff-ynab-api`
+Everything below runs from this worktree: `<repo-root>/.worktrees/17-retry-backoff-ynab-api`
 
 ## What this does and doesn't prove
 
