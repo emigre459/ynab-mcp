@@ -15,63 +15,27 @@ contaminated by phantom / externally-generated composite-id entries.
 from __future__ import annotations
 
 import re
-from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 
-_MONTHS = {
-    m[:3].lower(): i
-    for i, m in enumerate(
-        [
-            "January",
-            "February",
-            "March",
-            "April",
-            "May",
-            "June",
-            "July",
-            "August",
-            "September",
-            "October",
-            "November",
-            "December",
-        ],
-        start=1,
-    )
-}
+from ynab_mcp import statement_formats
+from ynab_mcp.statement_formats.base import (
+    MONTHS as _MONTHS,
+)
+from ynab_mcp.statement_formats.base import (
+    StatementInfo,
+    StatementParseError,
+)
 
-
-class StatementParseError(ValueError):
-    """Raised when statement text can't be parsed into a :class:`StatementInfo`."""
-
-
-@dataclass(frozen=True)
-class StatementInfo:
-    """The facts a reconcile needs from one account's statement period.
-
-    Attributes
-    ----------
-    bank : str
-        ``"chase"`` or ``"ally"``.
-    account_tail : str
-        The last four of the account number (e.g. ``"1111"``).
-    period_start, period_end : datetime.date
-        The statement period's inclusive bounds.
-    beginning_balance, ending_balance : float
-        The statement's opening and closing balances, in dollars.
-    """
-
-    bank: str
-    account_tail: str
-    period_start: date
-    period_end: date
-    beginning_balance: float
-    ending_balance: float
-
-    @property
-    def statement_net(self) -> float:
-        """The statement's net change over the period (``ending - beginning``)."""
-        return round(self.ending_balance - self.beginning_balance, 2)
+__all__ = [
+    "DriftResult",
+    "StatementInfo",
+    "StatementParseError",
+    "account_drift_from_transactions",
+    "compute_drift",
+    "parse_statement_text",
+    "resolve_statement_file",
+]
 
 
 @dataclass(frozen=True)
@@ -101,105 +65,29 @@ class DriftResult:
     expected_adjustment: float
 
 
-def _money(raw: str) -> float:
-    return float(raw.replace(",", ""))
-
-
 def parse_statement_text(text: str, account_tail: str | None = None) -> StatementInfo:
     """Parse extracted statement text into a :class:`StatementInfo`.
+
+    The issuer is detected from the text (see
+    :func:`ynab_mcp.statement_formats.detect_format`), then that format's parser runs.
 
     Parameters
     ----------
     text : str
         The statement's extracted text (e.g. via ``pypdf``).
     account_tail : str, optional
-        Required for Ally *combined* statements (multiple accounts in one PDF) to
-        pick the right account; ignored for single-account Chase statements.
+        Required for *combined* statements (several accounts in one PDF) to pick the
+        right account; ignored for single-account statements.
 
     Raises
     ------
     StatementParseError
-        If the bank can't be detected, the requested account isn't found, an Ally
+        If the format can't be detected, the requested account isn't found, a combined
         statement is ambiguous (multiple accounts, no ``account_tail``), or required
         fields are missing.
     """
-    # Detect by which issuer's name dominates. Each bank names itself throughout its own
-    # statement (header + every page footer) but mentions the other at most once, in a
-    # single transaction line (an Ally statement lists one "JPMORGAN CHASE BANK"
-    # transfer; a Chase statement lists one "Ally Bank P2P" deposit) -- so the more
-    # frequent issuer wins. Counting names, rather than testing for a ".com" domain
-    # substring, both avoids the cross-mention trap and sidesteps the URL-substring
-    # anti-pattern.
-    lowered = text.lower()
-    ally_hits = lowered.count("ally bank")
-    chase_hits = lowered.count("jpmorgan chase")
-    if ally_hits > chase_hits:
-        return _parse_ally(text, account_tail)
-    if chase_hits > ally_hits:
-        return _parse_chase(text)
-    raise StatementParseError("Unrecognized statement format (neither Chase nor Ally).")
-
-
-def _parse_chase(text: str) -> StatementInfo:
-    period = re.search(
-        r"([A-Z][a-z]+ \d{1,2}, \d{4})\s+through\s+([A-Z][a-z]+ \d{1,2}, \d{4})", text
-    )
-    # Chase's PDF text often leaves the "Account Number:" label empty and prints the
-    # number as a standalone ~15-digit line that recurs on every page, while a
-    # transaction reference number appears once -- so the most frequent 12-17 digit run
-    # is the account number. (Anchoring off the label is fragile: its trailing
-    # whitespace spans the newline into the next line's transaction ref.)
-    runs = re.findall(r"\b(\d{12,17})\b", text)
-    account_number = Counter(runs).most_common(1)[0][0] if runs else None
-    beg = re.search(r"Beginning Balance\s*\$?([\d,]+\.\d\d)", text)
-    end = re.search(r"Ending Balance\s*\$?([\d,]+\.\d\d)", text)
-    if not (period and account_number and beg and end):
-        raise StatementParseError(
-            "Chase statement missing period, account, or balances."
-        )
-    return StatementInfo(
-        bank="chase",
-        account_tail=account_number[-4:],
-        period_start=datetime.strptime(period.group(1), "%B %d, %Y").date(),
-        period_end=datetime.strptime(period.group(2), "%B %d, %Y").date(),
-        beginning_balance=_money(beg.group(1)),
-        ending_balance=_money(end.group(1)),
-    )
-
-
-def _parse_ally(text: str, account_tail: str | None) -> StatementInfo:
-    # Each account's detail block carries its own tail + dated begin/end balances.
-    block = re.compile(
-        r"Account Number:\s*x*(\d{4}).*?"
-        r"Beginning Balance, as of (\d{2}/\d{2}/\d{4})\s*\$?([\d,]+\.\d\d).*?"
-        r"Ending Balance, as of (\d{2}/\d{2}/\d{4})\s*\$?([\d,]+\.\d\d)",
-        re.DOTALL,
-    )
-    matches = list(block.finditer(text))
-    if not matches:
-        raise StatementParseError("Ally statement: no account-detail blocks found.")
-    if account_tail is None:
-        if len(matches) > 1:
-            raise StatementParseError(
-                "Ally combined statement has multiple accounts; "
-                "account_tail is required."
-            )
-        m = matches[0]
-    else:
-        chosen = [m for m in matches if m.group(1) == account_tail]
-        if not chosen:
-            raise StatementParseError(
-                f"Ally statement has no account ending in {account_tail}."
-            )
-        m = chosen[0]
-    return StatementInfo(
-        bank="ally",
-        account_tail=m.group(1),
-        period_start=datetime.strptime(m.group(2), "%m/%d/%Y").date(),
-        period_end=datetime.strptime(m.group(4), "%m/%d/%Y").date(),
-        beginning_balance=_money(m.group(3)),
-        ending_balance=_money(m.group(5)),
-    )
+    fmt = statement_formats.detect_format(text)
+    return fmt.parse(text, account_tail)
 
 
 def compute_drift(
@@ -297,11 +185,6 @@ def _extract_date(filename: str) -> date | None:
         return None
 
 
-def _is_ally_file(filename: str) -> bool:
-    name = filename.lower()
-    return "ally" in name or bool(re.match(r"[a-z]{3}_\d{1,2}_20\d{2}_statement", name))
-
-
 def resolve_statement_file(
     bank: str,
     account_tail: str,
@@ -310,19 +193,35 @@ def resolve_statement_file(
 ) -> str | None:
     """Pick the newest statement file for an account from a candidate list.
 
-    Chase files carry the account tail in the name; Ally emits one *combined*
-    statement per period with no tail, matched by bank instead (its accounts are
-    split apart later by :func:`parse_statement_text`). Tolerant of Chase's shifting
-    filename conventions.
+    Single-account formats carry the account tail in the filename. A *combined* format
+    emits one statement per period with no tail, so its files are recognized by name
+    instead (its accounts are split apart later by :func:`parse_statement_text`).
+    Tolerant of several filename date conventions.
+
+    Parameters
+    ----------
+    bank : str
+        The statement format's id (see ``ynab_mcp.statement_formats.FORMATS``).
 
     Returns
     -------
     str | None
         The newest matching filename, ``override`` if given, or ``None`` when nothing
         matches (→ the skill skips that account with reason "awaiting statement").
+
+    Raises
+    ------
+    ValueError
+        If ``bank`` is not a supported format id.
     """
+    fmt = statement_formats.get_format(bank)
     if override is not None:
         return override
+    combined_claims = [
+        f.claims_filename
+        for f in statement_formats.FORMATS
+        if f.combined and f.claims_filename is not None
+    ]
 
     # Match the tail only when it is NOT embedded in a longer digit run -- otherwise a
     # tail like "0131" would match the date in "20250131-statements-2222-.pdf" and pick
@@ -330,9 +229,11 @@ def resolve_statement_file(
     tail_re = re.compile(rf"(?<!\d){re.escape(account_tail)}(?!\d)")
 
     def matches(fn: str) -> bool:
-        if bank == "ally":
-            return _is_ally_file(fn)
-        return bool(tail_re.search(fn)) and not _is_ally_file(fn)
+        if fmt.combined and fmt.claims_filename is not None:
+            return fmt.claims_filename(fn)
+        return bool(tail_re.search(fn)) and not any(
+            claim(fn) for claim in combined_claims
+        )
 
     dated = [
         (d, fn)
