@@ -15,8 +15,9 @@ Usage
     uv run python .agents/skills/refresh-accounts/scripts/reconcile_report.py \
         --budget-id <id> --account-id <id> --statement <path.pdf> [--account-tail <NNNN>]
 
-The ``--account-tail`` is required only for Ally *combined* statements (several accounts
-in one PDF); Chase statements are single-account and infer their own tail.
+The ``--account-tail`` is required only for *combined* statements (several accounts in
+one PDF); single-account statements infer their own tail. Supported formats live in
+``ynab_mcp.statement_formats``.
 """
 
 import argparse
@@ -58,7 +59,7 @@ def main() -> None:
     parser.add_argument(
         "--account-tail",
         default=None,
-        help="Last 4 of the account (Ally combined statements)",
+        help="Last 4 of the account (combined statements)",
     )
     args = parser.parse_args()
 

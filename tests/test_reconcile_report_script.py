@@ -26,7 +26,7 @@ SCRIPT_PATH = (
     / "reconcile_report.py"
 )
 
-# Mirrors the real Chase pypdf layout closely enough for parse_statement_text.
+# Mirrors the Chase format's pypdf layout closely enough for parse_statement_text.
 CHASE_TEXT = """\
  000000123451111
 JPMorgan Chase Bank, N.A.

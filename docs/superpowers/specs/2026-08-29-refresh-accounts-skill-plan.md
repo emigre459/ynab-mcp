@@ -60,5 +60,5 @@ AGENTS.md skills table + `## Skills` prose; CHANGELOG entry.
 ## E2E / acceptance
 
 `make pr_check` (lint + tests) green. A live test-kit handoff: run `/refresh-accounts` against
-Example Budget with the real Dropbox statements, confirm it categorizes then produces the
+a real budget with its statement PDFs, confirm it categorizes then produces the
 per-account checklist and correctly skips any account lacking a statement.

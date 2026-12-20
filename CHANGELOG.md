@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-20
+- refactor: bank statement parsing moves into a registry of supported formats,
+  `ynab_mcp.statement_formats` (#94): one module per bank (`chase`, `ally`), so
+  adding a bank is one module plus one synthetic-fixture test. Reported `bank`
+  ids are unchanged. `resolve_statement_file` now rejects an unknown format id
+  instead of treating it as a single-account format. README documents the
+  supported formats and how to add one.
+- docs: remove personal context (the reconcile origin story, real dollar
+  amounts, a personal statements folder, local paths) from the
+  `refresh-accounts` skill, its design docs and code comments.
+
 ## 2026-12-02
 - dev: dev-workflow skills are now vendored from `emigre459/agentic-ai-dev-template`
   v0.4.1 (#66) — installed with `npx skills@1.8.1`, pinned in `skills-lock.json`,
@@ -50,10 +61,9 @@
 - feat: add the `refresh-accounts` skill (#36) — one repeatable ritual that
   first runs `categorize-unapproved-transactions`, then drives a
   statement-driven reconcile checklist over every non-closed account so
-  nothing silently drifts (born from a 17-month-unreconciled account that
-  hid a fraudulent check and a pile of phantom transactions). Reconciliation is
+  nothing silently drifts for months. Reconciliation is
   anchored to bank statement PDFs as the single source of truth — online
-  balances are explicitly distrusted (Chase→YNAB import lag exceeds the
+  balances are explicitly distrusted (bank-to-YNAB import lag can exceed the
   balance difference), and an account with no statement is skipped-with-reason
   rather than reconciled against a live balance. New pure `ynab_mcp.reconcile`
   module: statement parsing (Chase + Ally) and the anchor-independent

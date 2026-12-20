@@ -4,9 +4,9 @@
 
 ## Problem
 
-1. The public repo carries personal context: the reconcile origin story (a long-unreconciled
-   account, a fraudulent check, real dollar gaps), a personal statements folder, and "real
-   <bank> data" comments.
+1. The public repo carries personal context in the `refresh-accounts` docs and
+   comments: the skill's origin story, real amounts, a personal folder name, and
+   "real <bank> data" phrasing.
 2. Statement parsing is hard-wired to two banks inside `reconcile.py`. Supporting another
    bank means editing detection, parsing and filename matching in three places.
 

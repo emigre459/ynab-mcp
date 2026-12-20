@@ -124,7 +124,7 @@ class MatchResult:
 DEFAULT_DATE_WINDOW_DAYS = 5
 """Default max days between a YNAB and Amazon date for a match.
 
-5, not 3: Chase can post a charge 4+ days after Amazon's completed date
+5, not 3: a card issuer can post a charge 4+ days after Amazon's completed date
 (weekends + bank lag), e.g. an order completed 10/09 posting on 10/13.
 """
 

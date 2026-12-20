@@ -4,18 +4,17 @@
 
 ## Problem / motivation
 
-Example Budget's Chase Checking sat **unreconciled for 17 months**. That silence hid a
-fraudulent check (left uncleared), a pile of phantom
-externally-generated transactions, and genuine drift — none of which surfaced because
-nothing ever *forced* a reconcile. Two hard lessons from digging out of it drive this skill:
+An account that goes unreconciled for months can hide real problems — an uncleared bad
+check, phantom externally-generated transactions, genuine drift — because nothing ever
+*forces* a reconcile. Two lessons drive this skill:
 
-1. **Online balances are not trustworthy for these accounts.** chase.com's *present*
-   and *available* balances were both >$2K off from YNAB's cleared balance, and the gap
-   was Chase→YNAB import lag (cleared transactions lag even the posted balance), not real
+1. **Online balances are not trustworthy for these accounts.** A bank's *present* and
+   *available* balances can both sit well off YNAB's cleared balance because of
+   bank-to-YNAB import lag (cleared transactions lag even the posted balance), not real
    error. **Bank statements (closed periods) are the only reliable single source of truth.**
 2. **The naive drift check lies.** `current_cleared_balance − Σ(register)` is contaminated
-   by phantom / auto-generated composite-id entries — it produced three different wrong
-   numbers ($2,326 low, $538 high, $2,568 high) on the same account. The
+   by phantom / auto-generated composite-id entries — it can produce several different
+   wrong numbers for the same account. The
    **anchor-independent monthly-net-diff method** (compare YNAB's cleared *activity* to the
    statement's *activity*) is immune to that contamination and is what this skill uses.
 
@@ -34,7 +33,7 @@ skipped-with-a-reason.
    **skipped-with-reason** ("awaiting statement"); the skill never falls back to an online
    balance. This is a hard gate, not a warning.
 3. **Statement input = configured directory + per-run override.** Default: a configured
-   statements folder (e.g. the user's Dropbox `Finances/Statements`) from which the skill
+   statements folder (e.g. a synced `Statements` folder) from which the skill
    auto-picks the latest statement per account by filename; any account's PDF can be
    overridden with an explicit path per run. Config via skill argument / env
    (`YNAB_STATEMENTS_DIR`).

@@ -55,7 +55,7 @@ def test_date_outside_window_is_no_match() -> None:
 def test_default_window_covers_five_day_bank_posting_lag() -> None:
     """The default window matches a charge posted 5 days after the order.
 
-    Real Chase data: an order completed 10/09 posted to YNAB on 10/13
+    Observed in practice: an order completed 10/09 posted to YNAB on 10/13
     (weekend + bank lag), which the old 3-day default missed.
     """
     ynab_txns = [

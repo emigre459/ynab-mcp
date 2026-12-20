@@ -1,6 +1,6 @@
 ---
 name: refresh-accounts
-description: One repeatable "refresh" ritual for a YNAB budget -- first runs the categorize-unapproved-transactions pass, then drives a statement-driven reconcile checklist over every non-closed account so nothing silently drifts for months. Reconciliation is anchored to bank statement PDFs as the single source of truth (online/live balances are NOT trusted -- Chase->YNAB import lag exceeds the balance difference); an account with no statement PDF is skipped-with-reason, never reconciled against a live balance. Drift is measured with the anchor-independent monthly-net-diff method (statement activity vs YNAB cleared activity), not current-balance-minus-register, which phantom entries contaminate. Use this whenever the user wants to fully refresh / catch up / reconcile their YNAB accounts, do a monthly account cleanup, or "make sure everything is reconciled" -- triggers on /refresh-accounts as well as natural language like "refresh my accounts," "reconcile everything," or "catch up the budget."
+description: One repeatable "refresh" ritual for a YNAB budget -- first runs the categorize-unapproved-transactions pass, then drives a statement-driven reconcile checklist over every non-closed account so nothing silently drifts for months. Reconciliation is anchored to bank statement PDFs as the single source of truth (online/live balances are NOT trusted -- bank-to-YNAB import lag can exceed the balance difference); an account with no statement PDF is skipped-with-reason, never reconciled against a live balance. Drift is measured with the anchor-independent monthly-net-diff method (statement activity vs YNAB cleared activity), not current-balance-minus-register, which phantom entries contaminate. Use this whenever the user wants to fully refresh / catch up / reconcile their YNAB accounts, do a monthly account cleanup, or "make sure everything is reconciled" -- triggers on /refresh-accounts as well as natural language like "refresh my accounts," "reconcile everything," or "catch up the budget."
 allowed-tools: mcp__ynab__list-accounts mcp__ynab__list-transactions mcp__ynab__lookup-entity-by-id AskUserQuestion Bash
 ---
 
@@ -13,11 +13,11 @@ ritual: it runs the categorization pass, then walks **every non-closed account**
 a statement-anchored reconcile checklist, refusing to report "done" until each account is
 either reconciled or explicitly skipped-with-a-reason.
 
-Two hard rules, both learned the hard way (17 months of Chase Checking drift hiding a fraudulent
-check and a pile of phantom transactions):
+Two hard rules. An account that goes unreconciled for months can hide real errors (an
+uncleared bad check, phantom imported transactions) behind numbers that look roughly right:
 
 1. **Bank statements are the single source of truth.** Online balances -- *present* and
-   *available* -- are NOT trustworthy for reconciling here: the Chase->YNAB cleared-transaction
+   *available* -- are NOT trustworthy for reconciling here: the bank-to-YNAB cleared-transaction
    import lag can exceed the balance difference. An account with **no statement PDF cannot be
    reconciled** — skip it with reason "awaiting statement". Never fall back to a live balance.
 2. **Drift is measured by the monthly-net-diff method, never `current_balance - register`.**
@@ -43,12 +43,17 @@ account's `name`, `id`, `cleared_balance`, and `last_reconciled_at` (a stale or 
 
 ### Step 3 — Find each account's statement PDF (hard gate)
 
-Statements come from a configured directory (default `YNAB_STATEMENTS_DIR`, e.g. the user's
-Dropbox `Finances/Statements`) or a per-run override path the user provides. For each account,
+Statements come from a configured directory (default `YNAB_STATEMENTS_DIR`, e.g. a synced
+`Statements` folder) or a per-run override path the user provides. For each account,
 locate the **newest** matching statement:
-- Chase accounts: the filename carries the account tail (e.g. `1111`, `2222`).
-- Ally accounts: one **combined** statement per period (no tail in the filename); the script
-  splits accounts apart by tail when it parses.
+- **Single-account formats** (e.g. `chase`): the filename carries the account tail (e.g.
+  `1111`).
+- **Combined formats** (e.g. `ally`): one statement per period covers several accounts and has
+  no tail in the filename; the script splits accounts apart by tail when it parses.
+
+The supported formats are listed in `src/ynab_mcp/statement_formats/` (and the README). An
+account whose bank has no format there can't be parsed: skip it with reason "unsupported
+statement format".
 
 **If no statement PDF exists for an account, record it as `skipped` with reason "awaiting
 statement" and move on — do NOT reconcile it against any online balance.** This is the whole
@@ -61,7 +66,7 @@ For each account that has a statement, run the bundled script (read-only against
 ```bash
 uv run python .agents/skills/refresh-accounts/scripts/reconcile_report.py \
   --budget-id <budget-id> --account-id <account-id> --statement <path.pdf> \
-  [--account-tail <NNNN>]   # required only for Ally combined statements
+  [--account-tail <NNNN>]   # required only for combined statements
 ```
 
 It parses the statement (period + closing balance), compares to the account's cleared

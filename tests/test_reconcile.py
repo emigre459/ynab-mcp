@@ -21,7 +21,7 @@ from ynab_mcp.reconcile import (
 
 # --- synthetic statement text (mirrors the real layouts' key lines only) ---
 
-# Mirrors the REAL Chase pypdf layout: the account number is a standalone line at the
+# Mirrors the Chase format's pypdf layout: the account number is a standalone line at the
 # top and the "Account Number:" label is left empty (verified against a live statement).
 # The issuer ("JPMorgan Chase Bank") names itself on every page, and mentions the other
 # bank once ("Ally Bank P2P") -- the exact cross-mention that made naive substring

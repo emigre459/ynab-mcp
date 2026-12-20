@@ -106,6 +106,36 @@ budget. Via MCP Inspector (or any MCP client pointed at `uv run ynab-mcp`):
    unless it's a recurring pattern — that's the majority-of-months rule
    working as intended.
 
+## Reconciling against bank statements
+
+The `refresh-accounts` skill reconciles each account against its bank statement
+PDF (never a live online balance), using
+`.agents/skills/refresh-accounts/scripts/reconcile_report.py`. Statement text is
+parsed by a registry of supported formats in `src/ynab_mcp/statement_formats/`.
+
+### Supported statement formats
+
+| Format id | Issuer | Kind | Filename match |
+|-----------|--------|------|----------------|
+| `chase` | Chase | Single account per PDF | Account's last four digits in the filename |
+| `ally` | Ally | Combined: several accounts per PDF (pass `--account-tail`) | `ally` or `mon_dd_yyyy_statement` in the filename |
+
+The format is detected from the statement text itself: the issuer whose own name
+appears most often wins, so a one-off transfer line naming another bank doesn't
+confuse it.
+
+### Adding a format
+
+1. Add `src/ynab_mcp/statement_formats/<bank>.py` exporting `FORMAT`, a
+   `StatementFormat` with an `id`, the lower-case `issuer_markers` the bank prints
+   on every page, whether it is `combined`, a `parse(text, account_tail)` that
+   returns a `StatementInfo`, and (combined formats only) `claims_filename`.
+2. Add it to `FORMATS` in `src/ynab_mcp/statement_formats/__init__.py`.
+3. Add a test with **synthetic** statement text that mirrors the layout's key
+   lines (never a real statement): see `tests/test_reconcile.py` for the pattern.
+
+No change to `ynab_mcp.reconcile` or the report script is needed.
+
 ## Keeping the agent skills up to date
 
 The dev-workflow skills in `.agents/skills/` listed in `skills-lock.json` are
