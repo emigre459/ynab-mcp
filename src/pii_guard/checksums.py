@@ -8,7 +8,7 @@ import re
 
 from pii_guard.findings import Span
 
-_CARD_CANDIDATE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+_CARD_CANDIDATE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,}(?!\d)")
 _ROUTING_CANDIDATE = re.compile(r"(?<!\d)\d{9}(?!\d)")
 _ABA_WEIGHTS = (3, 7, 1)
 
@@ -41,6 +41,36 @@ def aba_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _card_spans_in(candidate: re.Match[str]) -> list[Span]:
+    """Find Luhn-valid runs of whole digit groups inside a candidate.
+
+    A candidate can swallow neighbouring digit tokens (an expiry, a CVV, a row
+    number), so try every run of consecutive separator-delimited groups
+    totalling 13-19 digits, preferring the longest, left to right and without
+    overlap.
+    """
+    base = candidate.start()
+    groups = [
+        (base + g.start(), base + g.end())
+        for g in re.finditer(r"\d+", candidate.group())
+    ]
+    found: list[Span] = []
+    i = 0
+    while i < len(groups):
+        end_group = None
+        for j in range(len(groups) - 1, i - 1, -1):
+            digits = "".join(candidate.string[a:b] for a, b in groups[i : j + 1])
+            if 13 <= len(digits) <= 19 and luhn_valid(digits):
+                end_group = j
+                break
+        if end_group is None:
+            i += 1
+        else:
+            found.append(Span(groups[i][0], groups[end_group][1], "card-luhn"))
+            i = end_group + 1
+    return found
+
+
 def find_checksum_spans(text: str) -> list[Span]:
     """Return spans of Luhn-valid card numbers and ABA-valid routing numbers.
 
@@ -49,9 +79,7 @@ def find_checksum_spans(text: str) -> list[Span]:
     """
     spans: list[Span] = []
     for m in _CARD_CANDIDATE.finditer(text):
-        digits = re.sub(r"[ -]", "", m.group())
-        if 13 <= len(digits) <= 19 and luhn_valid(digits):
-            spans.append(Span(m.start(), m.end(), "card-luhn"))
+        spans.extend(_card_spans_in(m))
     for m in _ROUTING_CANDIDATE.finditer(text):
         if aba_valid(m.group()):
             spans.append(Span(m.start(), m.end(), "aba-routing"))

@@ -51,6 +51,23 @@ def test_card_with_separators_is_found() -> None:
         assert text[spans[0].start : spans[0].end] in (spaced, dashed)
 
 
+@pytest.mark.parametrize(
+    "template",
+    ["{c} 12 25", "{c} 123", "1 {c}", "{c} 2026", "{c}-12-25", "7 {c} 12 25 123"],
+)
+def test_card_found_next_to_other_digit_groups(template: str) -> None:
+    card = card_number()
+    text = template.format(c=card)
+    spans = find_checksum_spans(text)
+    assert [(s.rule, text[s.start : s.end]) for s in spans] == [("card-luhn", card)]
+
+
+def test_two_cards_in_one_candidate_are_both_found() -> None:
+    a, b = card_number(), card_number()
+    spans = find_checksum_spans(f"{a} {b}")
+    assert [s.rule for s in spans] == ["card-luhn", "card-luhn"]
+
+
 def test_scan_text_reports_card_routing_and_denylist_with_lines() -> None:
     card, routing, name = card_number(), routing_number(), person_name()
     text = f"card {card}\nrouting {routing}\nowner {name}\n"
