@@ -32,6 +32,16 @@ from pii_guard.targets import (
     staged_targets,
     text_target,
 )
+from pii_guard.sync import (
+    SKIP_ENV,
+    DriftResult,
+    cache_file_for,
+    check_drift,
+    check_secret_matches,
+    fetch_remote_fingerprint,
+    now,
+    push_denylist,
+)
 from pii_guard.text_scan import notebook_segments, scan_text
 
 PresidioScanner = Callable[[ScanTarget], list[Finding]]
@@ -269,7 +279,86 @@ def _scan(args: argparse.Namespace) -> int:
     for path in invalid:
         print(f"invalid notebook, scanned as text: {path}", file=sys.stderr)
     _report(findings, args.format)
+    drift = _drift_check(args, denylist)
+    if drift is not None and not drift.ok:
+        raise _ConfigError(drift.reason)
     return 1 if findings else 0
+
+
+def _git_dir() -> Path:
+    """Return the absolute git dir of the current repo."""
+    out = subprocess.run(
+        ["git", "rev-parse", "--absolute-git-dir"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return Path(out.strip())
+
+
+def _drift_check(
+    args: argparse.Namespace, denylist: Denylist | None
+) -> DriftResult | None:
+    """Check the local denylist against GitHub for ``scan --staged``.
+
+    Runs only when ``PII_DENYLIST_FILE`` is set; ``PII_GUARD_SKIP_SYNC_CHECK=1``
+    bypasses it with one notice.
+    """
+    if not args.staged or denylist is None or not os.environ.get("PII_DENYLIST_FILE"):
+        return None
+    if os.environ.get(SKIP_ENV) == "1":
+        print(f"notice: denylist sync check skipped ({SKIP_ENV}=1)", file=sys.stderr)
+        return None
+    return check_drift(
+        denylist,
+        fetch_remote=lambda: fetch_remote_fingerprint(None),
+        cache_file=cache_file_for(_git_dir()),
+        now=now(),
+    )
+
+
+def _denylist_cmd(args: argparse.Namespace) -> int:
+    """Run the ``denylist`` subcommands (push, check, verify-secret).
+
+    Raises
+    ------
+        _ConfigError, ListError, subprocess.CalledProcessError: Mapped to
+            exit 2 by ``main``.
+    """
+    if args.denylist_command == "verify-secret":
+        content = os.environ.get("PII_DENYLIST")
+        expected = os.environ.get("PII_DENYLIST_SHA256")
+        if not content or not expected:
+            raise _ConfigError("PII_DENYLIST and PII_DENYLIST_SHA256 must both be set")
+        result = check_secret_matches(content, expected)
+        if not result.ok:
+            raise _ConfigError(result.reason)
+        print(result.reason)
+        return 0
+    path = os.environ.get("PII_DENYLIST_FILE")
+    if not path:
+        raise _ConfigError("PII_DENYLIST_FILE is not set")
+    file = Path(path).expanduser()
+    denylist = load_denylist(file)
+    if args.denylist_command == "push":
+        try:
+            raw = file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise _ConfigError(f"cannot read denylist file: {file}") from None
+        push_denylist(raw, denylist, repo=args.repo)
+        print("pushed PII_DENYLIST secret and PII_DENYLIST_SHA256 variable")
+        return 0
+    result = check_drift(
+        denylist,
+        fetch_remote=lambda: fetch_remote_fingerprint(args.repo),
+        cache_file=cache_file_for(_git_dir()),
+        now=now(),
+        ttl=0,
+    )
+    if not result.ok:
+        raise _ConfigError(result.reason)
+    print(result.reason)
+    return 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -287,6 +376,12 @@ def _parser() -> argparse.ArgumentParser:
     scan.add_argument("--title", metavar="FILE", help="a title file (with --text)")
     scan.add_argument("--presidio", action="store_true", help="add Presidio NER")
     scan.add_argument("--format", choices=("text", "json"), default="text")
+    den = sub.add_parser("denylist", help="sync the denylist with GitHub")
+    den_sub = den.add_subparsers(dest="denylist_command", required=True)
+    for name, text in (("push", "push the secret"), ("check", "check for drift")):
+        cmd = den_sub.add_parser(name, help=text)
+        cmd.add_argument("--repo", metavar="OWNER/NAME", help="target repo")
+    den_sub.add_parser("verify-secret", help="verify PII_DENYLIST (CI)")
     return parser
 
 
@@ -294,6 +389,8 @@ def main(argv: list[str] | None = None) -> int:
     """Run the CLI and return its exit code (0 clean, 1 findings, 2 error)."""
     args = _parser().parse_args(argv)
     try:
+        if args.command == "denylist":
+            return _denylist_cmd(args)
         return _scan(args)
     except GitleaksMissing:
         message = _GITLEAKS_HINT

@@ -53,6 +53,10 @@ coverage: ## pytest with coverage + 80% gate
 security: ## bandit SAST scan
 	@uv run bandit -r src/
 
+.PHONY: pii-denylist-push
+pii-denylist-push: ## Push PII_DENYLIST_FILE to the PII_DENYLIST secret + fingerprint variable
+	@uv run python -m pii_guard denylist push
+
 .PHONY: pii-scan
 pii-scan: ## Scan the whole repo for PII
 	@uv run python -m pii_guard scan --all
