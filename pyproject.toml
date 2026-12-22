@@ -36,6 +36,11 @@ dev = [
     "pytest-xdist>=3.6.1",
     "ruff>=0.15.20,<0.16",
 ]
+pii = [
+    "presidio-analyzer>=2.2.366",
+    # spaCy model for Presidio NER; 3.8.x matches the spacy 3.8 presidio resolves.
+    "en-core-web-lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
+]
 
 [tool.black]
 line-length = 88
