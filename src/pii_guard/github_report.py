@@ -22,7 +22,35 @@ _RESOLVED = "<!-- pii-guard:resolved -->"
 _SOURCE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _KIND_NOUN = {"issue": "issue", "pr": "pull request"}
 
+_STDERR_LIMIT = 500
+
 Runner = Callable[..., Any]
+
+
+class GhError(RuntimeError):
+    """A ``gh`` call failed; the message carries argv, exit code and stderr.
+
+    Neither can hold a matched value: comment bodies go on stdin, never argv,
+    and they hold no values to begin with.
+    """
+
+
+def _gh(runner: Runner, argv: list[str], *, stdin: str | None = None) -> str:
+    """Run one ``gh`` command and return its stdout.
+
+    Raises
+    ------
+        GhError: If the command exits non-zero (stderr kept, max 500 chars).
+    """
+    try:
+        result = runner(argv, input=stdin, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        stderr = str(exc.stderr or "").strip()[:_STDERR_LIMIT]
+        detail = f": {stderr}" if stderr else ""
+        raise GhError(
+            f"{' '.join(argv)} failed (exit {exc.returncode}){detail}"
+        ) from None
+    return str(result.stdout or "")
 
 
 def _source_marker(source: str) -> str:
@@ -111,13 +139,11 @@ def render_resolved(source: str) -> str:
 
 def _list(repo: str, number: int, what: str, runner: Runner) -> list[dict[str, Any]]:
     """Read every page of an issue's comments or labels, one JSON per line."""
-    out = runner(
+    out = _gh(
+        runner,
         ["gh", "api", f"repos/{repo}/issues/{number}/{what}", "--paginate"]
         + ["--jq", ".[]"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+    )
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
@@ -135,13 +161,11 @@ def _write_comment(
     repo: str, endpoint: str, method: str, body: str, runner: Runner
 ) -> None:
     """POST or PATCH a comment body, sent on stdin rather than argv."""
-    runner(
+    _gh(
+        runner,
         ["gh", "api", "--method", method, f"repos/{repo}/{endpoint}"]
         + ["-F", "body=@-"],
-        input=body,
-        check=True,
-        capture_output=True,
-        text=True,
+        stdin=body,
     )
 
 
@@ -172,7 +196,7 @@ def upsert_report(
     Raises
     ------
         ValueError: If ``source`` is not a plain label.
-        subprocess.CalledProcessError: If a ``gh`` call fails.
+        GhError: If a ``gh`` call fails.
     """
     tag = _source_marker(source)
     ours = _ours(_list(repo, number, "comments", runner))
@@ -180,20 +204,16 @@ def upsert_report(
     if findings:
         # Render first: malformed findings fail before any write to GitHub.
         body = render_comment(findings, maintainer=maintainer, source=source, kind=kind)
-        runner(
+        _gh(
+            runner,
             ["gh", "label", "create", LABEL, "--force"]
             + ["--color", _LABEL_COLOR, "--description", _LABEL_DESCRIPTION]
             + ["--repo", repo],
-            check=True,
-            capture_output=True,
-            text=True,
         )
-        runner(
+        _gh(
+            runner,
             ["gh", "api", "--method", "POST", f"repos/{repo}/issues/{number}/labels"]
             + ["-f", f"labels[]={LABEL}"],
-            check=True,
-            capture_output=True,
-            text=True,
         )
         if mine is None:
             _write_comment(repo, f"issues/{number}/comments", "POST", body, runner)
@@ -209,10 +229,8 @@ def upsert_report(
     labels = {str(lbl.get("name")) for lbl in _list(repo, number, "labels", runner)}
     if still_open or LABEL not in labels:
         return
-    runner(
+    _gh(
+        runner,
         ["gh", "api", "--method", "DELETE"]
         + [f"repos/{repo}/issues/{number}/labels/{LABEL}"],
-        check=True,
-        capture_output=True,
-        text=True,
     )

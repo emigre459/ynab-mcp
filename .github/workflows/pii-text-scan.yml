@@ -8,8 +8,9 @@ name: pii-text-scan
 #
 # pull_request_target gives fork PRs the denylist secret and a token that can
 # comment. It is safe here because the job checks out the BASE branch only
-# (actions/checkout with no `ref`) and never runs PR code: the text comes from
-# the event payload, through `env`, never `${{ }}`-interpolated into a script.
+# (actions/checkout with no `ref`) and never runs PR code. The text is read
+# from the event payload file ($GITHUB_EVENT_PATH) with jq inside the script:
+# never `${{ }}`-interpolated, and never passed through `env:` (ruling R8).
 on:
   issues:
     types: [opened, edited]
@@ -82,40 +83,48 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Install PII dependency group
         run: uv sync --group pii
+      # Ruling R8: no issue/PR/comment text ever goes through `env:` (GitHub
+      # prints each step's env values in the public run log). The script reads
+      # the text from the event payload file with jq and writes it straight to
+      # files; nothing here echoes it.
       - name: Write event text to files
         env:
           EVENT_NAME: ${{ github.event_name }}
-          ISSUE_TITLE: ${{ github.event.issue.title }}
-          ISSUE_BODY: ${{ github.event.issue.body }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          COMMENT_BODY: ${{ github.event.comment.body }}
-          COMMENT_ID: ${{ github.event.comment.id }}
-          REVIEW_BODY: ${{ github.event.review.body }}
-          REVIEW_ID: ${{ github.event.review.id }}
-          IS_PR: ${{ github.event.pull_request.number != null || github.event.issue.pull_request != null }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/pii-text"
           mkdir -p "$dir"
-          title=""
+          event="$GITHUB_EVENT_PATH"
           case "$EVENT_NAME" in
             issues)
-              title="$ISSUE_TITLE"; body="$ISSUE_BODY"; source="body" ;;
+              title='.issue.title'; body='.issue.body'; source="body" ;;
             pull_request_target)
-              title="$PR_TITLE"; body="$PR_BODY"; source="body" ;;
+              title='.pull_request.title'; body='.pull_request.body'; source="body" ;;
             issue_comment)
-              body="$COMMENT_BODY"; source="comment-${COMMENT_ID}" ;;
+              title=''; body='.comment.body'
+              source="comment-$(jq -r '.comment.id' "$event")" ;;
             pull_request_review_comment)
-              body="$COMMENT_BODY"; source="review-comment-${COMMENT_ID}" ;;
+              title=''; body='.comment.body'
+              source="review-comment-$(jq -r '.comment.id' "$event")" ;;
             pull_request_review)
-              body="$REVIEW_BODY"; source="review-${REVIEW_ID}" ;;
+              title=''; body='.review.body'
+              source="review-$(jq -r '.review.id' "$event")" ;;
             *)
               echo "unexpected event: $EVENT_NAME" >&2; exit 2 ;;
           esac
-          printf '%s' "$title" > "$dir/title.txt"
-          printf '%s' "$body" > "$dir/body.txt"
-          if [ "$IS_PR" = "true" ]; then kind="pr"; else kind="issue"; fi
+          # -j: raw output without an added trailing newline; null becomes "".
+          if [ -n "$title" ]; then
+            jq -j "$title // \"\"" "$event" > "$dir/title.txt"
+          else
+            : > "$dir/title.txt"
+          fi
+          jq -j "$body // \"\"" "$event" > "$dir/body.txt"
+          kind="$(jq -r 'if (.pull_request != null) or (.issue.pull_request != null) then "pr" else "issue" end' "$event")"
+          # Only fixed strings and numeric ids reach GITHUB_ENV.
+          case "$source" in
+            body|comment-[0-9]*|review-[0-9]*|review-comment-[0-9]*) ;;
+            *) echo "bad source label" >&2; exit 2 ;;
+          esac
           {
             echo "PII_TEXT_DIR=$dir"
             echo "PII_SOURCE=$source"

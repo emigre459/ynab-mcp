@@ -303,6 +303,68 @@ def test_cli_report_gh_failure_exits_two(
     assert "gh api repos/x failed" in capsys.readouterr().err
 
 
+def _failing_runner(stderr: str) -> Any:
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if "--paginate" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        raise subprocess.CalledProcessError(1, argv, output="", stderr=stderr)
+
+    return run
+
+
+def test_upsert_gh_failure_carries_stderr() -> None:
+    with pytest.raises(github_report.GhError) as info:
+        upsert_report(
+            REPO,
+            7,
+            FINDINGS,
+            maintainer="o",
+            source="body",
+            runner=_failing_runner(
+                "HTTP 403: Resource not accessible by integration\n"
+            ),
+        )
+    message = str(info.value)
+    assert message.startswith("gh label create possible-pii")
+    assert "(exit 1)" in message
+    assert "HTTP 403: Resource not accessible by integration" in message
+    assert isinstance(info.value, RuntimeError)
+
+
+def test_upsert_gh_failure_truncates_stderr_to_500_chars() -> None:
+    with pytest.raises(github_report.GhError) as info:
+        upsert_report(
+            REPO,
+            7,
+            FINDINGS,
+            maintainer="o",
+            source="body",
+            runner=_failing_runner("x" * 2000),
+        )
+    message = str(info.value)
+    assert "x" * 500 in message
+    assert "x" * 501 not in message
+
+
+def test_cli_report_gh_error_message_includes_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real = github_report.upsert_report
+
+    def with_failing_runner(*args: Any, **kwargs: Any) -> None:
+        real(*args, runner=_failing_runner("HTTP 404: Not Found"), **kwargs)
+
+    monkeypatch.setattr(cli, "upsert_report", with_failing_runner)
+    file = tmp_path / "findings.json"
+    file.write_text(json.dumps(FINDINGS), encoding="utf-8")
+    argv = ["report", "--repo", REPO, "--number", "7", "--kind", "issue"]
+    argv += ["--findings", str(file), "--maintainer", "octocat"]
+    assert cli.main(argv) == 2
+    err = capsys.readouterr().err
+    assert "pii_guard: error: gh label create" in err
+    assert "HTTP 404: Not Found" in err
+
+
 # --- Review Focus 5: CRLF body and title-only text scans -----------------------------
 
 
