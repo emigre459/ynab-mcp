@@ -74,3 +74,85 @@ jobs:
         with:
           node-version: "22"
       - uses: emigre459/agentic-ai-dev-template/.github/actions/skills-drift@v0.5.1
+
+  # Blocks personal financial data (gitleaks + checksum + Presidio + private
+  # denylist) in the diff under review. The denylist secret is absent on fork
+  # PRs; the CLI then skips only that layer with a notice.
+  pii:
+    runs-on: ubuntu-latest
+    env:
+      # Source: gitleaks v8.30.1 release asset gitleaks_8.30.1_checksums.txt.
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Read Python version
+        id: pyver
+        run: echo "value=$(cat .python-version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ steps.pyver.outputs.value }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          # Caches the uv cache dir keyed on uv.lock, so the spaCy model
+          # wheel is not re-downloaded on every run.
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install gitleaks (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          dir="$(mktemp -d)"
+          curl -sSfL -o "$dir/$asset" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${asset}"
+          echo "${GITLEAKS_SHA256}  $dir/$asset" | sha256sum -c -
+          tar -xzf "$dir/$asset" -C "$dir" gitleaks
+          mkdir -p "$HOME/.local/bin"
+          install "$dir/gitleaks" "$HOME/.local/bin/gitleaks"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install PII dependency group
+        run: uv sync --group pii
+      - name: Compute diff range
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request)
+              range="${PR_BASE_SHA}...${HEAD_SHA}" ;;
+            merge_group)
+              range="${MG_BASE_SHA}...${MG_HEAD_SHA}" ;;
+            *)
+              # New branch / first push: before is all zeros.
+              if [[ -z "$PUSH_BEFORE" || "$PUSH_BEFORE" =~ ^0+$ ]]; then
+                range="${HEAD_SHA}~1...${HEAD_SHA}"
+              else
+                range="${PUSH_BEFORE}...${HEAD_SHA}"
+              fi ;;
+          esac
+          echo "PII_RANGE=$range" >> "$GITHUB_ENV"
+      - name: Scan diff
+        env:
+          PII_DENYLIST: ${{ secrets.PII_DENYLIST }}
+        run: uv run python -m pii_guard scan --diff "$PII_RANGE" --presidio
+      - name: Verify denylist secret fingerprint
+        env:
+          PII_DENYLIST: ${{ secrets.PII_DENYLIST }}
+          PII_DENYLIST_SHA256: ${{ vars.PII_DENYLIST_SHA256 }}
+        run: |
+          if [ -n "$PII_DENYLIST" ]; then
+            uv run python -m pii_guard denylist verify-secret
+          else
+            echo "PII_DENYLIST secret not available; skipping fingerprint check."
+          fi
+      - name: PII guard tests
+        env:
+          PII_GUARD_REQUIRE_GITLEAKS: "1"
+        run: uv run pytest -m pii --no-cov -v
