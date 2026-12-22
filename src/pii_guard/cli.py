@@ -25,6 +25,7 @@ from pii_guard.lists import (
     parse_denylist,
 )
 from pii_guard.targets import (
+    RevisionError,
     ScanTarget,
     all_targets,
     diff_targets,
@@ -102,7 +103,8 @@ def run_scan(
         base_config: The repo's ``.gitleaks.toml``.
         presidio: Optional Presidio scanner (``--presidio``).
         invalid_notebooks: If given, receives the path of each ``.ipynb``
-            target that is not notebook JSON; such targets are not scanned.
+            target that is not notebook JSON; such targets are scanned as
+            plain raw text by every layer instead.
 
     Returns
     -------
@@ -120,9 +122,12 @@ def run_scan(
         try:
             text_findings = _expand(target, denylist=denylist, allowlist=allowlist)
         except ValueError:
+            # A malformed notebook must not hide a leak: scan it as raw text.
             if invalid_notebooks is not None:
                 invalid_notebooks.append(target.path)
-            continue
+            text_findings = scan_text(
+                target.path, target.text, denylist=denylist, allowlist=allowlist
+            )
         by_path[target.path] = target
         found.update(text_findings)
         if presidio is not None:
@@ -262,7 +267,7 @@ def _scan(args: argparse.Namespace) -> int:
         invalid_notebooks=invalid,
     )
     for path in invalid:
-        print(f"skipped (invalid notebook): {path}", file=sys.stderr)
+        print(f"invalid notebook, scanned as text: {path}", file=sys.stderr)
     _report(findings, args.format)
     return 1 if findings else 0
 
@@ -292,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
         return _scan(args)
     except GitleaksMissing:
         message = _GITLEAKS_HINT
-    except (ListError, RuntimeError, _ConfigError) as exc:
+    except (ListError, RuntimeError, RevisionError, _ConfigError) as exc:
         message = str(exc)
     except subprocess.CalledProcessError as exc:
         command = exc.cmd[3] if len(exc.cmd) > 3 else "git"

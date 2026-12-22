@@ -213,17 +213,51 @@ def test_binary_file_skipped_and_listed(
     assert not gitleaks
 
 
-def test_invalid_notebook_skipped_and_listed(
+def test_invalid_notebook_scanned_as_raw_text(
     repo: Path, gitleaks: GitleaksStub, capsys: pytest.CaptureFixture[str]
 ) -> None:
     card = card_number()
     (repo / "bad.ipynb").write_text(f"{{not json\n{card}\n", encoding="utf-8")
     _git(repo, "add", "bad.ipynb")
 
-    assert cli.main(["scan", "--staged"]) == 0
+    assert cli.main(["scan", "--staged"]) == 1
     err = capsys.readouterr().err
-    assert err.count("skipped (invalid notebook): bad.ipynb") == 1
+    assert err.count("invalid notebook, scanned as text: bad.ipynb") == 1
+    assert "bad.ipynb:2 [checksum/card-luhn] (16 chars)" in err
     assert_no_leak(err, card)
+    assert "bad.ipynb" in gitleaks[0]
+
+
+def test_gitattributes_binary_text_file_still_scanned(
+    repo: Path, gitleaks: GitleaksStub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / ".gitattributes").write_text("*.csv -diff\n", encoding="utf-8")
+    _git(repo, "add", ".gitattributes")
+    _commit(repo, "attrs")
+    card = card_number()
+    (repo / "s.csv").write_text(f"date,amount\n{card}\n", encoding="utf-8")
+    _git(repo, "add", "s.csv")
+
+    assert cli.main(["scan", "--staged", "--format", "json"]) == 1
+    findings = _json(capsys)
+    assert [(f["path"], f["line"]) for f in findings] == [("s.csv", 2)]
+
+
+def test_type_change_is_scanned(
+    repo: Path, gitleaks: GitleaksStub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "target.txt").write_text("x\n", encoding="utf-8")
+    (repo / "link.txt").symlink_to("target.txt")
+    _git(repo, "add", "target.txt", "link.txt")
+    _commit(repo, "link")
+    card = card_number()
+    (repo / "link.txt").unlink()
+    (repo / "link.txt").write_text(f"{card}\n", encoding="utf-8")
+    _git(repo, "add", "link.txt")
+    assert _git(repo, "diff", "--cached", "--name-status").startswith("T")
+
+    assert cli.main(["scan", "--staged", "--format", "json"]) == 1
+    assert [(f["path"], f["line"]) for f in _json(capsys)] == [("link.txt", 1)]
 
 
 def test_notebook_cell_finding_reported_for_changed_notebook(
@@ -269,6 +303,32 @@ def test_diff_mode_rejects_range_without_three_dots(
 ) -> None:
     assert cli.main(["scan", "--diff", "main"]) == 2
     assert "BASE...HEAD" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rng", ["--output=x...HEAD", "HEAD...-p", "nosuchrev...HEAD"])
+def test_diff_mode_rejects_option_like_or_unknown_revs(
+    repo: Path, gitleaks: GitleaksStub, capsys: pytest.CaptureFixture[str], rng: str
+) -> None:
+    assert cli.main(["scan", f"--diff={rng}"]) == 2
+    assert "not a commit" in capsys.readouterr().err
+    assert not (repo / "x...HEAD").exists()
+
+
+def test_all_mode_skips_tracked_symlinks(
+    repo: Path,
+    tmp_path: Path,
+    gitleaks: GitleaksStub,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text(f"{card_number()}\n", encoding="utf-8")
+    (repo / "escape.txt").symlink_to(outside)
+    _git(repo, "add", "escape.txt")
+    _commit(repo, "symlink")
+
+    assert cli.main(["scan", "--all", "--format", "json"]) == 0
+    assert _json(capsys) == []
+    assert "escape.txt" not in gitleaks[0]
 
 
 def test_all_mode_reports_every_line(

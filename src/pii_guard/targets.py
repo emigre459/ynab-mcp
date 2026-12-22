@@ -96,8 +96,8 @@ def parse_added_lines(diff: str) -> dict[str, frozenset[int]]:
 
 
 def _changed_paths(repo: Path, diff_args: list[str]) -> list[str]:
-    """New-side paths of added, modified or renamed files, gitlinks excluded."""
-    raw = _git(repo, "diff", *diff_args, "--raw", "-z", "-M", "--diff-filter=AMR")
+    """New-side paths of added/modified/renamed/type-changed files, no gitlinks."""
+    raw = _git(repo, "diff", *diff_args, "--raw", "-z", "-M", "--diff-filter=AMRT")
     fields = raw.decode("utf-8", errors="surrogateescape").split("\0")
     paths: list[str] = []
     i = 0
@@ -122,7 +122,8 @@ def _diff_targets(
         *diff_args,
         "-U0",
         "-M",
-        "--diff-filter=AMR",
+        "--text",
+        "--diff-filter=AMRT",
         "--no-prefix",
         "--no-color",
         "--no-ext-diff",
@@ -143,10 +144,34 @@ def _diff_targets(
 def staged_targets(repo: Path) -> tuple[list[ScanTarget], list[str]]:
     """Return targets for staged changes and the skipped (binary) paths.
 
-    Content comes from the index; only added lines are reported. Deleted
-    files are not targets; renamed files are scanned under their new path.
+    Content comes from the index; only added lines are reported. The ``-U0``
+    diff runs with ``--text`` so a file marked ``-diff``/``binary`` in
+    gitattributes still yields hunks; the NUL/UTF-8 check alone decides
+    binary. Deleted files are not targets; renamed files are scanned under
+    their new path.
     """
     return _diff_targets(repo, ["--cached"], "")
+
+
+class RevisionError(Exception):
+    """A ``--diff`` revision is not a commit; the message names it only."""
+
+
+def _verify_commit(repo: Path, rev: str) -> None:
+    """Raise ``RevisionError`` unless ``rev`` names a commit (never an option)."""
+    if not rev or rev.startswith("-"):
+        raise RevisionError(f"not a commit: {rev!r}")
+    try:
+        _git(
+            repo,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            rev + "^{commit}",
+        )
+    except subprocess.CalledProcessError:
+        raise RevisionError(f"not a commit: {rev!r}") from None
 
 
 def diff_targets(
@@ -155,22 +180,29 @@ def diff_targets(
     """Return targets for ``base...head`` and the skipped (binary) paths.
 
     Content comes from ``head``; only lines added in the range are reported.
+
+    Raises
+    ------
+        RevisionError: If ``base`` or ``head`` is not a commit or looks like
+            an option (so it can never be parsed as a git flag).
     """
+    _verify_commit(repo, base)
+    _verify_commit(repo, head)
     return _diff_targets(repo, [f"{base}...{head}"], head)
 
 
 def all_targets(repo: Path) -> tuple[list[ScanTarget], list[str]]:
     """Return a target per tracked file (working-tree content, every line).
 
-    Tracked paths missing from the working tree, or that are not regular
-    files (submodules), are left out.
+    Tracked paths missing from the working tree, symlinks (which may point
+    outside the repo) and non-regular files (submodules) are left out.
     """
     listing = _git(repo, "ls-files", "-z").decode("utf-8", errors="surrogateescape")
     targets: list[ScanTarget] = []
     skipped: list[str] = []
     for path in filter(None, listing.split("\0")):
         file = repo / path
-        if not file.is_file():
+        if file.is_symlink() or not file.is_file():
             continue
         text = _decode_text(file.read_bytes())
         if text is None:
