@@ -205,8 +205,11 @@ New workflow `.github/workflows/pii-text-scan.yml`:
   token that can comment. It is safe because the job **checks out the base branch
   only** and never runs PR code; it scans only the body from the event payload.
 - Skips events whose author is a bot (including its own comments) to avoid loops.
-- Writes the body from `github.event` to a file through `env` (never `${{ }}`
-  interpolated into a script), then runs `pii-guard scan --text <file> --presidio`.
+- Reads the title and body inside the script from `$GITHUB_EVENT_PATH` with `jq`
+  and writes them to files. Never via `env:` (GitHub prints step env values in the
+  public run log) and never `${{ }}`-interpolated into a script. Then it runs
+  `pii-guard scan --text <file> --title <file> --presidio`. *(Amended 2026-12-21
+  during build: the earlier "through `env`" wording leaked text into logs.)*
 - On findings: adds label `possible-pii` and posts **one** comment (or updates its own
   earlier comment, found by a hidden marker) listing rule ids and a masked hint per
   finding, asking the author to edit the text, and @-mentioning the maintainer
