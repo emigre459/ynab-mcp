@@ -153,7 +153,8 @@ def test_run_gitleaks_config_extends_repo_config() -> None:
 
 
 def test_run_gitleaks_empty_report_and_null_report() -> None:
-    for report in ([], None):
+    reports: list[object] = [[], None]
+    for report in reports:
         assert (
             run_gitleaks(
                 {"a.txt": "x"},
