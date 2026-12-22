@@ -1,4 +1,4 @@
-"""``python -m pii_guard``: scan commits, ranges, the tree or text for PII.
+"""``python -m pii_guard``: scan for PII, and report text-scan findings on GitHub.
 
 Exit codes: 0 clean, 1 findings, 2 configuration or tooling error. No output
 ever includes a matched value; findings carry a rule and a length only.
@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from pii_guard.findings import Finding, format_finding
+from pii_guard.github_report import upsert_report
 from pii_guard.gitleaks_layer import GitleaksMissing, run_gitleaks
 from pii_guard.lists import (
     Allowlist,
@@ -363,6 +364,36 @@ def _denylist_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report_cmd(args: argparse.Namespace) -> int:
+    """Run the ``report`` subcommand: label and comment on an issue or PR.
+
+    Raises
+    ------
+        _ConfigError, subprocess.CalledProcessError: Mapped to exit 2 by
+            ``main``.
+    """
+    try:
+        findings = json.loads(Path(args.findings).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise _ConfigError(f"cannot read findings file: {args.findings}") from None
+    if not isinstance(findings, list):
+        raise _ConfigError(f"findings file is not a JSON list: {args.findings}")
+    try:
+        upsert_report(
+            args.repo,
+            args.number,
+            findings,
+            maintainer=args.maintainer,
+            source=args.source,
+            kind=args.kind,
+        )
+    except (ValueError, KeyError, TypeError):
+        raise _ConfigError("malformed findings or source label") from None
+    noun = "finding" if len(findings) == 1 else "findings"
+    print(f"pii_guard: reported {len(findings)} {noun} on {args.kind} #{args.number}")
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m pii_guard",
@@ -384,6 +415,17 @@ def _parser() -> argparse.ArgumentParser:
         cmd = den_sub.add_parser(name, help=text)
         cmd.add_argument("--repo", metavar="OWNER/NAME", help="target repo")
     den_sub.add_parser("verify-secret", help="verify PII_DENYLIST (CI)")
+    rep = sub.add_parser("report", help="label and comment on an issue or PR")
+    rep.add_argument("--repo", metavar="OWNER/NAME", required=True)
+    rep.add_argument("--number", type=int, required=True, help="issue/PR number")
+    rep.add_argument("--kind", choices=("issue", "pr"), required=True)
+    rep.add_argument("--findings", metavar="FILE", required=True, help="scan JSON")
+    rep.add_argument("--maintainer", metavar="LOGIN", required=True)
+    rep.add_argument(
+        "--source",
+        default="body",
+        help="which text was scanned: body (title + body), comment-ID, review-ID",
+    )
     return parser
 
 
@@ -393,6 +435,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "denylist":
             return _denylist_cmd(args)
+        if args.command == "report":
+            return _report_cmd(args)
         return _scan(args)
     except GitleaksMissing:
         message = _GITLEAKS_HINT
