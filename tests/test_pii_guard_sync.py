@@ -44,9 +44,14 @@ def test_push_sends_secret_on_stdin_not_argv() -> None:
     assert secret_args[:4] == ["gh", "secret", "set", "PII_DENYLIST"]
     assert secret_kw["input"] == raw
     assert "--repo" not in secret_args
-    assert var_args[-2:] == ["--body", deny.fingerprint()] or (
-        deny.fingerprint() in var_args
-    )
+    assert var_args == [
+        "gh",
+        "variable",
+        "set",
+        "PII_DENYLIST_SHA256",
+        "--body",
+        deny.fingerprint(),
+    ]
     for args, _ in runner.calls:
         assert all(entry not in a for a in args)
 
@@ -219,3 +224,65 @@ def test_denylist_push_cli_uses_runner(
     )
     assert cli.main(["denylist", "push"]) == 0
     assert runner.calls[0][1]["input"] == f"{entry}\n"
+
+
+def test_push_then_check_with_fresh_cache_passes(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _deny_file(tmp_path, monkeypatch)
+    old = parse_denylist("old-entry\n").fingerprint()
+    cache = sync.cache_file_for(cli._git_dir())
+    sync.write_cache(cache, sync.now(), old)
+    monkeypatch.setattr(cli, "push_denylist", lambda raw, d, *, repo: None)
+    assert cli.main(["denylist", "push"]) == 0
+
+    def boom() -> str | None:
+        raise AssertionError("fetched despite fresh matching cache")
+
+    deny = parse_denylist(f"{entry}\n")
+    result = sync.check_drift(deny, fetch_remote=boom, cache_file=cache, now=sync.now())
+    assert result.ok
+
+
+def test_fresh_mismatching_cache_refetches_once(tmp_path: Path) -> None:
+    deny = parse_denylist("abc\n")
+    cache = tmp_path / "fp"
+    sync.write_cache(cache, 100.0, "0" * 64)
+    fetches: list[int] = []
+
+    def fetch() -> str | None:
+        fetches.append(1)
+        return deny.fingerprint()
+
+    assert sync.check_drift(deny, fetch_remote=fetch, cache_file=cache, now=200.0).ok
+    assert len(fetches) == 1
+
+
+def test_stale_cache_unreachable_edited_list_fails(tmp_path: Path) -> None:
+    old = parse_denylist("abc\n")
+    cache = tmp_path / "fp"
+    sync.write_cache(cache, 100.0, old.fingerprint())
+    edited = parse_denylist("abc\ndef\n")
+    result = sync.check_drift(
+        edited, fetch_remote=lambda: None, cache_file=cache, now=100.0 + 90000
+    )
+    assert not result.ok
+
+
+def test_gh_failure_message_is_gh_specific(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    entry = _deny_file(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        cli,
+        "push_denylist",
+        lambda raw, d, *, repo: sync.push_denylist(
+            raw, d, repo=repo, runner=FakeRunner(fail=True)
+        ),
+    )
+    assert cli.main(["denylist", "push"]) == 2
+    err = capsys.readouterr().err
+    assert "gh secret set failed (exit 1)" in err and entry not in err

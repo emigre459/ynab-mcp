@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pii_guard.lists import Denylist
+from pii_guard.lists import Denylist, parse_denylist
 
 SECRET_NAME = "PII_DENYLIST"
 VARIABLE_NAME = "PII_DENYLIST_SHA256"
@@ -100,7 +100,8 @@ def _read_cache(cache_file: Path) -> tuple[float, str] | None:
         return None
 
 
-def _write_cache(cache_file: Path, now: float, value: str) -> None:
+def write_cache(cache_file: Path, now: float, value: str) -> None:
+    """Record a remote fingerprint (also called after a successful push)."""
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(f"{now} {value}\n", encoding="utf-8")
@@ -129,25 +130,27 @@ def check_drift(
     is still used; with no cache at all the check fails.
     """
     cached = _read_cache(cache_file)
-    if cached is not None and 0 <= now - cached[0] < ttl:
-        return _compare(denylist.fingerprint(), cached[1])
+    local = denylist.fingerprint()
+    fresh = cached is not None and 0 <= now - cached[0] < ttl
+    if cached is not None and fresh and cached[1] == local:
+        return _compare(local, cached[1])
+    # Stale cache, or a fresh one that disagrees (a push from another machine
+    # may have landed): ask GitHub once before failing.
     remote = fetch_remote()
     if remote is None:
         if cached is not None:
-            return _compare(denylist.fingerprint(), cached[1])
+            return _compare(local, cached[1])
         return DriftResult(
             False,
-            f"cannot reach GitHub to verify the denylist; set {SKIP_ENV}=1 "
-            "to skip this check once",
+            "cannot read PII_DENYLIST_SHA256 from GitHub (not pushed yet, or "
+            f"offline); set {SKIP_ENV}=1 to skip this check once",
         )
-    _write_cache(cache_file, now, remote)
-    return _compare(denylist.fingerprint(), remote)
+    write_cache(cache_file, now, remote)
+    return _compare(local, remote)
 
 
 def check_secret_matches(secret_content: str, expected: str) -> DriftResult:
     """Check that the secret's content has the fingerprint in the variable."""
-    from pii_guard.lists import parse_denylist
-
     actual = parse_denylist(secret_content).fingerprint()
     if actual == expected.strip():
         return DriftResult(True, "PII_DENYLIST secret matches the variable")

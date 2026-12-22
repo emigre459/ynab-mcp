@@ -41,6 +41,7 @@ from pii_guard.sync import (
     fetch_remote_fingerprint,
     now,
     push_denylist,
+    write_cache,
 )
 from pii_guard.text_scan import notebook_segments, scan_text
 
@@ -346,6 +347,7 @@ def _denylist_cmd(args: argparse.Namespace) -> int:
         except (OSError, UnicodeDecodeError):
             raise _ConfigError(f"cannot read denylist file: {file}") from None
         push_denylist(raw, denylist, repo=args.repo)
+        write_cache(cache_file_for(_git_dir()), now(), denylist.fingerprint())
         print("pushed PII_DENYLIST secret and PII_DENYLIST_SHA256 variable")
         return 0
     result = check_drift(
@@ -397,8 +399,12 @@ def main(argv: list[str] | None = None) -> int:
     except (ListError, RuntimeError, RevisionError, _ConfigError) as exc:
         message = str(exc)
     except subprocess.CalledProcessError as exc:
-        command = exc.cmd[3] if len(exc.cmd) > 3 else "git"
-        message = f"git {command} failed with exit code {exc.returncode}"
+        if exc.cmd[0] == "gh":
+            what = " ".join(exc.cmd[1:3])
+            message = f"gh {what} failed (exit {exc.returncode})"
+        else:
+            command = exc.cmd[3] if len(exc.cmd) > 3 else "git"
+            message = f"git {command} failed with exit code {exc.returncode}"
     except OSError as exc:
         message = f"{exc.strerror}: {exc.filename}"
     print(f"pii_guard: error: {message}", file=sys.stderr)
