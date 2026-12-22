@@ -27,9 +27,17 @@ permissions:
   issues: write
   pull-requests: write
 
-# Rapid edits to the same thread must not race the comment/label upserts.
+# One group per scanned text (ruling R7): rapid edits to the same text cancel
+# each other (latest wins) without dropping the scan of a different text in the
+# same thread. Built from numeric ids and fixed strings only, never user text;
+# the source part matches the "Write event text to files" step's PII_SOURCE.
 concurrency:
-  group: pii-text-scan-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: >-
+    pii-text-scan-${{ github.event.issue.number || github.event.pull_request.number }}-${{
+    (github.event_name == 'issue_comment' && format('comment-{0}', github.event.comment.id))
+    || (github.event_name == 'pull_request_review_comment' && format('review-comment-{0}', github.event.comment.id))
+    || (github.event_name == 'pull_request_review' && format('review-{0}', github.event.review.id))
+    || 'body' }}
   cancel-in-progress: true
 
 jobs:
