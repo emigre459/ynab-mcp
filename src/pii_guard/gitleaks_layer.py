@@ -58,7 +58,17 @@ def _glob_to_regex(glob: str) -> str:
 
 def _toml_str(value: str) -> str:
     """Return ``value`` as a TOML basic string."""
-    return json.dumps(value)
+    out = []
+    for ch in value:
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
 
 def build_config(base: Path, allowlist: Allowlist, root: Path | None = None) -> str:
@@ -77,16 +87,14 @@ def build_config(base: Path, allowlist: Allowlist, root: Path | None = None) -> 
     prefix = "^" + (re.escape(str(root)) + "/" if root is not None else "")
     regexes = [re.escape(lit) for lit in allowlist.literals]
     paths = [prefix + _glob_to_regex(g) + "$" for g in allowlist.path_globs]
-    lines = [
-        "[extend]",
-        f"path = {_toml_str(str(base))}",
-        "",
-        "[[allowlists]]",
-        'regexTarget = "match"',
-        "regexes = [" + ", ".join(_toml_str(r) for r in regexes) + "]",
-        "paths = [" + ", ".join(_toml_str(p) for p in paths) + "]",
-        "",
-    ]
+    lines = ["[extend]", f"path = {_toml_str(str(base))}", ""]
+    if regexes or paths:
+        lines += ["[[allowlists]]", 'regexTarget = "match"']
+        if regexes:
+            lines.append("regexes = [" + ", ".join(_toml_str(r) for r in regexes) + "]")
+        if paths:
+            lines.append("paths = [" + ", ".join(_toml_str(p) for p in paths) + "]")
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -159,6 +167,8 @@ def run_gitleaks(
             raise RuntimeError(f"gitleaks failed with exit code {proc.returncode}")
         try:
             data = json.loads(report.read_text(encoding="utf-8") or "[]")
+        except FileNotFoundError:
+            data = []
         except (OSError, ValueError):
             raise RuntimeError("gitleaks report unreadable") from None
         return _to_findings(data, scan)

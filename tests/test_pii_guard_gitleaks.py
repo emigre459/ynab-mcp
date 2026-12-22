@@ -58,7 +58,36 @@ def test_build_config_anchors_paths_to_root() -> None:
 
 def test_build_config_empty_allowlist_is_valid_toml() -> None:
     cfg = tomllib.loads(build_config(Path("/b.toml"), Allowlist()))
-    assert cfg["allowlists"][0]["regexes"] == []
+    assert cfg == {"extend": {"path": "/b.toml"}}
+
+
+def test_build_config_omits_empty_keys() -> None:
+    only_lit = tomllib.loads(build_config(Path("/b"), Allowlist(literals=("v",))))
+    assert "paths" not in only_lit["allowlists"][0]
+    only_path = tomllib.loads(build_config(Path("/b"), Allowlist(path_globs=("a",))))
+    assert "regexes" not in only_path["allowlists"][0]
+
+
+def test_build_config_handles_astral_control_and_del_chars() -> None:
+    lit = 'e\U0001f600\x7f\x01"\\\n'
+    cfg = tomllib.loads(build_config(Path("/b"), Allowlist(literals=(lit,))))
+    assert cfg["allowlists"][0]["regexes"] == [re.escape(lit)]
+
+
+def test_run_gitleaks_missing_report_with_zero_exit_is_clean() -> None:
+    def runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    assert (
+        run_gitleaks(
+            {"a.txt": "x"},
+            Allowlist(),
+            base_config=BASE,
+            binary=FAKE_BIN,
+            runner=runner,
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize(
