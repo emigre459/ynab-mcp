@@ -53,5 +53,9 @@ coverage: ## pytest with coverage + 80% gate
 security: ## bandit SAST scan
 	@uv run bandit -r src/
 
+.PHONY: pii-scan
+pii-scan: ## Scan the whole repo for PII
+	@uv run python -m pii_guard scan --all
+
 .PHONY: pr_check
 pr_check: lint tests ## lint + tests for PR readiness
