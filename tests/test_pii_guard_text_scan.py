@@ -1,6 +1,7 @@
 """Tests for the checksum layer and text/notebook scanning."""
 
 import json
+import re
 import time
 
 import pytest
@@ -52,12 +53,33 @@ def test_card_with_separators_is_found() -> None:
         assert text[spans[0].start : spans[0].end] in (spaced, dashed)
 
 
+def _card_without_valid_longer_window(template: str) -> str:
+    """Return a card whose wider neighbour-including windows fail Luhn.
+
+    The longest Luhn-valid window wins by design, so a random card plus a
+    neighbouring group is itself valid about one time in ten; skip those.
+    """
+    while True:
+        card = card_number()
+        groups = re.findall(r"\d+", template.format(c=card))
+        windows = (
+            "".join(groups[i : j + 1])
+            for i in range(len(groups))
+            for j in range(i, len(groups))
+        )
+        if not any(
+            w != card and card in w and 13 <= len(w) <= 19 and luhn_valid(w)
+            for w in windows
+        ):
+            return card
+
+
 @pytest.mark.parametrize(
     "template",
     ["{c} 12 25", "{c} 123", "1 {c}", "{c} 2026", "{c}-12-25", "7 {c} 12 25 123"],
 )
 def test_card_found_next_to_other_digit_groups(template: str) -> None:
-    card = card_number()
+    card = _card_without_valid_longer_window(template)
     text = template.format(c=card)
     spans = find_checksum_spans(text)
     assert [(s.rule, text[s.start : s.end]) for s in spans] == [("card-luhn", card)]
