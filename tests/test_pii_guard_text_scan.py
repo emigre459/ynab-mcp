@@ -1,6 +1,7 @@
 """Tests for the checksum layer and text/notebook scanning."""
 
 import json
+import time
 
 import pytest
 
@@ -81,8 +82,12 @@ def test_long_run_of_digit_groups_is_linear(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(checksums, "luhn_valid", counting)
     groups = 2000
+    start = time.perf_counter()
     checksums.find_checksum_spans("12 " * groups)
+    elapsed = time.perf_counter() - start
     assert calls <= 19 * groups
+    # Generous bound: the cubic version took minutes at this size.
+    assert elapsed < 2.0
 
 
 def test_scan_text_reports_card_routing_and_denylist_with_lines() -> None:
