@@ -114,7 +114,7 @@ def _compile(entry: str) -> re.Pattern[str]:
     """Compile a normalized entry into a search pattern."""
     if _is_digit_entry(entry):
         digits = re.sub(r"[\s-]", "", entry)
-        body = r"[\s-]?".join(re.escape(d) for d in digits)
+        body = r"[ \t-]?".join(re.escape(d) for d in digits)
         return re.compile(rf"(?<!\d){body}(?!\d)")
     return re.compile(rf"(?<!\w){re.escape(entry)}(?!\w)")
 

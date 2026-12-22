@@ -61,6 +61,13 @@ def test_denylist_digit_entry_matches_with_separators(text: str) -> None:
     assert (spans[0].start, spans[0].end) == (2, 2 + len(text))
 
 
+def test_denylist_digit_entry_does_not_match_across_newline() -> None:
+    acct = account_number()
+    deny = parse_denylist(acct)
+    assert deny.find(f"{acct[:4]}\n{acct[4:]}") == []
+    assert len(deny.find(f"{acct[:4]}\t{acct[4:]}")) == 1
+
+
 def test_denylist_digit_entry_not_inside_longer_number() -> None:
     assert parse_denylist("123456789012").find("91234567890123") == []
 

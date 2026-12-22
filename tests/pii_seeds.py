@@ -57,4 +57,5 @@ def person_name() -> str:
 def assert_no_leak(output: str, *seeds: str) -> None:
     """Fail, without echoing any seed, if ``output`` contains a seed."""
     for i, seed in enumerate(seeds):
-        assert seed not in output, f"seed #{i} leaked into output"
+        if seed in output:
+            raise AssertionError(f"seed #{i} leaked into output")
