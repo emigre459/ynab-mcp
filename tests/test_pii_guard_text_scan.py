@@ -68,6 +68,23 @@ def test_two_cards_in_one_candidate_are_both_found() -> None:
     assert [s.rule for s in spans] == ["card-luhn", "card-luhn"]
 
 
+def test_long_run_of_digit_groups_is_linear(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pii_guard.checksums as checksums
+
+    calls = 0
+    real = checksums.luhn_valid
+
+    def counting(digits: str) -> bool:
+        nonlocal calls
+        calls += 1
+        return real(digits)
+
+    monkeypatch.setattr(checksums, "luhn_valid", counting)
+    groups = 2000
+    checksums.find_checksum_spans("12 " * groups)
+    assert calls <= 19 * groups
+
+
 def test_scan_text_reports_card_routing_and_denylist_with_lines() -> None:
     card, routing, name = card_number(), routing_number(), person_name()
     text = f"card {card}\nrouting {routing}\nowner {name}\n"

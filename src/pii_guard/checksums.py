@@ -58,11 +58,13 @@ def _card_spans_in(candidate: re.Match[str]) -> list[Span]:
     i = 0
     while i < len(groups):
         end_group = None
-        for j in range(len(groups) - 1, i - 1, -1):
-            digits = "".join(candidate.string[a:b] for a, b in groups[i : j + 1])
-            if 13 <= len(digits) <= 19 and luhn_valid(digits):
-                end_group = j
+        digits = ""
+        for j in range(i, len(groups)):
+            digits += candidate.string[groups[j][0] : groups[j][1]]
+            if len(digits) > 19:
                 break
+            if len(digits) >= 13 and luhn_valid(digits):
+                end_group = j
         if end_group is None:
             i += 1
         else:
